@@ -1,0 +1,227 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { encryptV10, decryptV10, toChromeTime, DpapiWorker } = require('../src/server/lib/cryptoV10');
+const { rootDomain, siteInfoForHost, groupCookies, matchCookiesToGroup, normalizeCookie } = require('../src/server/lib/siteCatalog');
+const { cleanCdpCookie } = require('../src/server/lib/adapter');
+
+test('v10 AES-GCM encrypt/decrypt roundtrip', () => {
+  const key = Buffer.alloc(32, 7);
+  for (const text of ['hello', '中文 Cookie 值 123', '', 'a'.repeat(5000)]) {
+    const enc = encryptV10(text, key);
+    assert.equal(enc.subarray(0, 3).toString('ascii'), 'v10');
+    assert.equal(decryptV10(enc, key), text);
+  }
+  const bad = encryptV10('abc', key);
+  bad[bad.length - 1] ^= 1;
+  assert.throws(() => decryptV10(bad, key));
+});
+
+test('Chromium timestamp conversion', () => {
+  const nowMs = Date.now();
+  const ct = toChromeTime(nowMs);
+  assert.ok(typeof ct === 'bigint');
+  assert.equal(toChromeTime(0), 0n);
+});
+
+test('site domain grouping and recognition', () => {
+  assert.equal(rootDomain('space.bilibili.com'), 'bilibili.com');
+  assert.equal(rootDomain('mail.qq.com'), 'qq.com');
+  assert.equal(rootDomain('a.b.changjiang.yuketang.com.cn'), 'yuketang.com.cn');
+
+  const infoBili = siteInfoForHost('space.bilibili.com');
+  assert.equal(infoBili.shortLabel, 'B站');
+
+  const groups = groupCookies([
+    { domain: '.bilibili.com', name: 'SESSDATA', value: 'secret1' },
+    { domain: 'api.bilibili.com', name: 'sid', value: 's2' },
+    { domain: 'mail.qq.com', name: 'qm_sess', value: 'qqval' },
+    { domain: '.qq.com', name: 'skey', value: 'qqval2' },
+    { domain: '.custom-example.org', name: 'token', value: 'v' },
+  ]);
+  const bili = groups.find(g => g.shortLabel === 'B站');
+  assert.ok(bili);
+  assert.equal(bili.cookieCount, 2);
+  assert.ok(groups.some(g => g.label === 'QQ邮箱' && g.domain === 'mail.qq.com'));
+  assert.ok(groups.some(g => g.domain === 'custom-example.org' && g.label === 'Custom-example'));
+
+  const biliCookies = matchCookiesToGroup(groups.flatMap(g => g.cookies), bili);
+  assert.equal(biliCookies.length, 2);
+});
+
+test('normalizeCookie handles CDP and sqlite timestamp forms and SameSiteNone secure', () => {
+  const c = normalizeCookie({ domain: '.x.com', name: 'n', value: 'v', expires_utc: 13390000000000000, sameSite: -1 });
+  assert.equal(c.sameSite, 'None');
+  assert.ok(c.expires > 1700000000);
+  const cdp = cleanCdpCookie(c);
+  assert.equal(cdp.secure, true);
+  assert.equal(cdp.sameSite, 'None');
+});
+
+test('DPAPI worker protect/unprotect roundtrip (real Windows DPAPI)', async t => {
+  const dp = new DpapiWorker();
+  t.after(() => dp.dispose());
+  const blob = Buffer.from('加密保险库测试字符串🔒');
+  const enc = await dp.protect(blob);
+  assert.ok(enc && enc.length > 100);
+  const dec = await dp.unprotect(enc);
+  assert.equal(dec.toString('utf8'), blob.toString('utf8'));
+  assert.notEqual(Buffer.compare(enc, blob), 0);
+});
+
+test('extension shared helpers: loopback enforcement & pairing & whitelist', () => {
+  const shared = require('../extension/shared.js');
+  assert.throws(() => shared.normalizeBridgeUrl('http://evil.example.com:8080'));
+  assert.throws(() => shared.normalizeBridgeUrl('https://127.0.0.1:8080'));
+  assert.equal(shared.normalizeBridgeUrl('127.0.0.1:18765'), 'http://127.0.0.1:18765');
+
+  const pair = shared.parsePairString('LOGINHUB|18765|abcdef1234567890abcdef');
+  assert.equal(pair.bridgeUrl, 'http://127.0.0.1:18765');
+  assert.equal(pair.pairToken, 'abcdef1234567890abcdef');
+
+  const cookies = [
+    { domain: '.bilibili.com', name: 'SESSDATA', value: 'a' },
+    { domain: 'api.bilibili.com', name: 'b', value: 'b' },
+    { domain: '.qq.com', name: 'c', value: 'c' },
+  ];
+  assert.equal(shared.filterCookiesByScope(cookies, 'whitelist', []).length, 0);
+  const filtered = shared.filterCookiesByScope(cookies, 'whitelist', ['bilibili.com']);
+  assert.equal(filtered.length, 2);
+  assert.equal(shared.filterCookiesByScope(cookies, 'all', []).length, 3);
+});
+
+test("fixed extension ID from manifest key is deterministic", () => {
+  const { fixedExtensionIdFromDir } = require("../src/server/lib/extensionId");
+  const id = fixedExtensionIdFromDir(require("path").join(__dirname, "..", "extension"));
+  assert.ok(id && id.length === 32 && /^[a-p]+$/.test(id));
+});
+
+test("auto-pair policy: flexible by default, strict optional, web origins always blocked", () => {
+  const { isAutoPairOriginAllowed } = require("../src/server/lib/autoPairPolicy");
+  const fixedId = "baghapahpcmigfjebbhimncecidhhlnn";
+  const otherExt = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+  for (const policy of ["any-extension", "fixed-only", "allowlist"]) {
+    assert.equal(isAutoPairOriginAllowed("https://evil.com", { autoPairPolicy: policy, allowedExtensionIds: [] }, fixedId), false);
+    assert.equal(isAutoPairOriginAllowed("http://127.0.0.1:8080", { autoPairPolicy: policy }, fixedId), false);
+    assert.equal(isAutoPairOriginAllowed("chrome-extension://baghapahpcmigfjebbhimncecidhhlnn/extra", { autoPairPolicy: policy }, fixedId), false);
+  }
+  assert.equal(isAutoPairOriginAllowed(otherExt, { autoPairPolicy: "any-extension" }, fixedId), true);
+  assert.equal(isAutoPairOriginAllowed("moz-extension://moz-123-id", { autoPairPolicy: "any-extension" }, fixedId), true);
+  assert.equal(isAutoPairOriginAllowed(otherExt, { autoPairPolicy: "fixed-only" }, fixedId), false);
+  assert.equal(isAutoPairOriginAllowed(otherExt, { autoPairPolicy: "allowlist", allowedExtensionIds: ["abcdefghijklmnopabcdefghijklmnop"] }, fixedId), true);
+});
+
+test("extension bridgePortCandidates includes stored port plus fallback range deduped", () => {
+  const s = require("../extension/shared.js");
+  const c = s.bridgePortCandidates({ bridgeUrl: "http://127.0.0.1:18768" });
+  assert.equal(c[0], 18768);
+  assert.ok(c.includes(18765));
+  assert.equal(new Set(c).size, c.length);
+});
+
+test("extension bridgeCandidateUrls prefers stored port then fallbacks, loopback only", () => {
+  const s = require("../extension/shared.js");
+  const urls = s.bridgeCandidateUrls({ bridgeUrl: "http://127.0.0.1:18770" });
+  assert.equal(urls[0], "http://127.0.0.1:18770");
+  assert.ok(urls.includes("http://127.0.0.1:18765"));
+  assert.ok(urls.every(u => u.startsWith("http://127.0.0.1:")));
+  assert.equal(new Set(urls).size, urls.length);
+});
+
+test("procGuard protects gateway UI shell, data dir and server process from process sweeps", () => {
+  const path = require('node:path');
+  const { dataDir, projectRoot } = require('../src/server/lib/paths');
+  const { isProtectedCommandLine, filterUnprotected, protectedMarkers } = require('../src/server/lib/procGuard');
+  const uiShell = path.join(dataDir, 'ui-shell');
+  const uiCmd = `"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --user-data-dir="${uiShell}" --app=http://127.0.0.1:18765/`;
+  const uiRenderer = `"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --type=renderer --user-data-dir=${uiShell} --lang=zh-CN`;
+  const serverCmd = `"C:\\Program Files\\nodejs\\node.exe" "${path.join(projectRoot, 'src', 'server', 'index.js')}"`;
+  const userEdge = `"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --load-extension=D:\\some\\ext --restore-last-session`;
+
+  assert.equal(isProtectedCommandLine(uiCmd), true);
+  assert.equal(isProtectedCommandLine(uiRenderer), true);
+  assert.equal(isProtectedCommandLine(serverCmd), true);
+  assert.equal(isProtectedCommandLine(userEdge), false);
+
+  const kept = filterUnprotected([
+    { ProcessId: 1, CommandLine: uiCmd },
+    { ProcessId: 2, CommandLine: userEdge },
+    { ProcessId: 3, CommandLine: uiRenderer },
+  ], protectedMarkers);
+  assert.deepEqual(kept.map(r => r.ProcessId), [2]);
+});
+
+test("same brand across country domains merges into one site group", () => {
+  const groups = groupCookies([
+    { domain: '.msn.cn', name: 'a', value: '1' },
+    { domain: '.msn.com', name: 'b', value: '2' },
+    { domain: 'ntp.msn.cn', name: 'c', value: '3' },
+  ]);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].label, 'MSN');
+  assert.equal(groups[0].cookieCount, 3);
+  assert.equal(siteInfoForHost('msn.cn').groupKey, siteInfoForHost('msn.com').groupKey);
+});
+
+test("aiPrompt generates actionable prompts with exact paths and safety guardrails, no secrets", () => {
+  const { buildExtensionPrompt, buildConnectPrompt } = require('../src/server/lib/aiPrompt');
+  const extP = buildExtensionPrompt({
+    browserName: 'Google Chrome', extScheme: 'chrome://extensions',
+    extensionDir: 'D:\\apps\\登录态网关\\extension', fixedId: 'baghapahpcmigfjebbhimncecidhhlnn',
+    bridgeUrl: 'http://127.0.0.1:18765', userDataDir: 'C:\\Users\\x\\AppData\\Local\\Google\\Chrome\\User Data',
+  });
+  assert.ok(extP.includes('D:\\apps\\登录态网关\\extension'));
+  assert.ok(extP.includes('baghapahpcmigfjebbhimncecidhhlnn'));
+  assert.ok(extP.includes('Secure Preferences'));
+  assert.ok(extP.includes('不要手动编辑'));
+  assert.ok(extP.includes('ui-shell'));
+  assert.ok(!extP.includes('pairToken'));
+
+  const connP = buildConnectPrompt({ name: '测试AI', exePath: 'C:\\ai\\app.exe', rootDir: 'C:\\ai\\data', partition: 'persist:browser', cookieDb: 'C:\\ai\\data\\Partitions\\persist_browser\\Network\\Cookies', debugPort: 9345, bridgeUrl: 'http://127.0.0.1:18765' });
+  assert.ok(connP.includes('C:\\ai\\app.exe'));
+  assert.ok(connP.includes('9345'));
+  assert.ok(connP.includes('ui-shell'));
+});
+
+test("tracker domains are filtered from grouping without touching real SSO or site domains", () => {
+  const { isTrackerDomain } = require('../src/server/lib/siteCatalog');
+  assert.equal(isTrackerDomain('.doubleclick.net'), true);
+  assert.equal(isTrackerDomain('a.b.pubmatic.com'), true);
+  assert.equal(isTrackerDomain('.bilibili.com'), false);
+  assert.equal(isTrackerDomain('login.alibaba-inc.com'), false);
+  assert.equal(isTrackerDomain('chsi.com.cn'), false);
+
+  const groups = groupCookies([
+    { domain: '.bilibili.com', name: 'SESSDATA', value: 'v' },
+    { domain: '.doubleclick.net', name: 'IDE', value: 't1' },
+    { domain: '.pubmatic.com', name: 'p', value: 't2' },
+  ]);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].shortLabel, 'B站');
+});
+
+test("Vault upsert merges same site with rootDomain precision and filters trackers", async t => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { Vault } = require('../src/server/lib/vault');
+  const tmpFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lh-vault-unit-')), 'vault.dpapi');
+  const vault = new Vault({ protect: async b => b, unprotect: async b => b }, tmpFile);
+  t.after(() => fs.rmSync(path.dirname(tmpFile), { recursive: true, force: true }));
+  await vault.load();
+
+  await vault.upsertFromCookies([
+    { domain: '.msn.cn', name: 'a', value: '1' },
+    { domain: '.doubleclick.net', name: 'IDE', value: 'ad' },
+  ]);
+  assert.equal(vault.data.sites.length, 1);
+  assert.equal(vault.data.sites[0].groupKey, 'msn');
+  assert.equal(vault.data.sites[0].cookies.length, 1);
+
+  await vault.upsertFromCookies([
+    { domain: '.msn.com', name: 'b', value: '2' },
+    { domain: '.msn.cn', name: 'a', value: '1-updated' },
+  ]);
+  assert.equal(vault.data.sites.length, 1);
+  const vals = vault.data.sites[0].cookies.map(c => c.value).sort();
+  assert.deepEqual(vals, ['1-updated', '2']);
+});

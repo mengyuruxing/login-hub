@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录态网关 · 同步助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 40 40" width="22" height="22"><rect x="4" y="12" width="32" height="18" rx="9" fill="currentColor"/><circle cx="14" cy="21" r="6" fill="#fff"/></svg>
+      </div>
+      <div class="brand-txt">
+        <div class="title">登录态网关</div>
+        <div class="sub">浏览器同步助手 · 仅本机回环</div>
+      </div>
+      <span class="pill" id="connPill">未配对</span>
+    </header>
+
+    <section class="card" id="pairCard">
+      <div class="card-title" id="pairTitle">连接到本地网关</div>
+      <p class="desc" id="pairDesc">在桌面打开「登录态网关」→ 右上角「插件配对」，点击「复制配对信息」，粘贴到这里：</p>
+      <div class="pair-fields" id="pairFields">
+        <textarea id="pairInput" rows="2" placeholder="粘贴形如 LOGINHUB|18765|…… 的配对信息"></textarea>
+      </div>
+      <div class="btn-row">
+        <button class="btn primary" id="pairBtn">一键配对</button>
+        <button class="btn ghost" id="toggleManualBtn" title="手动填写地址和令牌">手动</button>
+      </div>
+      <div class="pair-fields hidden" id="manualFields">
+        <input type="text" id="manualUrl" placeholder="http://127.0.0.1:18765">
+        <input type="password" id="manualToken" placeholder="配对令牌">
+        <button class="btn small" id="manualPairBtn">使用手动信息配对</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="seg">
+        <button id="segAll" class="active">全部网站</button>
+        <button id="segWhite">指定网站</button>
+      </div>
+      <div id="whiteBox" class="white-box hidden">
+        <div class="white-tip">只同步勾选网站的登录状态，其他网站一概不碰：</div>
+        <div class="checks" id="siteChecks"></div>
+        <input type="text" id="customDomains" class="text-input" placeholder="补充域名，用逗号分隔，如 example.com">
+      </div>
+      <button class="btn primary big" id="syncBtn">立即同步到网关</button>
+      <div class="result hidden" id="resultBox"></div>
+      <div class="last" id="lastInfo">最近同步：从未</div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <div>
+          <div class="card-title">自动后台同步</div>
+          <div class="desc">登录态变化时自动更新网关保险库（无需重新配对）</div>
+        </div>
+        <button class="switch" id="autoSwitch" role="switch" aria-checked="false"><span class="knob"></span></button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div class="desc">自动同步间隔</div>
+        <select id="intervalSel" class="select">
+          <option value="5">每 5 分钟</option>
+          <option value="15">每 15 分钟</option>
+          <option value="30">每 30 分钟</option>
+        </select>
+      </div>
+    </section>
+
+    <footer class="foot">
+      <span id="bridgeAddr" class="mono">http://127.0.0.1:18765</span>
+      <div class="links">
+        <a href="#" id="editPairLink">重新配对</a>
+        <a href="#" id="privLink">安全说明</a>
+      </div>
+      <div class="priv hidden" id="privText">
+        权限说明：chrome.cookies 读取任意网站 Cookie 需要声明网站访问权限；但扩展的网络出站被清单中的 CSP（connect-src）严格锁死在 127.0.0.1 / localhost，插件代码里也没有任何外部服务器地址。本插件完全开源，无统计、无上传。
+      </div>
+    </footer>
+  </div>
+  <script src="shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
