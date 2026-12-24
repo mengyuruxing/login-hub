@@ -5,7 +5,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-blue)
 ![Runtime: Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.14-green)
-[![CI](https://github.com/mengyuruxing/login-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/mengyuruxing/login-hub/actions/workflows/ci.yml)
 
 仓库地址：<https://github.com/mengyuruxing/login-hub> · 环境要求：Windows 10/11 + Node.js `>= 22.14`（推荐 24，自带 `node:sqlite`，零第三方运行时依赖）。
 
@@ -108,6 +107,8 @@ npm run test:extension
 # 重新生成图标
 npm run icon
 ```
+
+GitHub Actions 工作流模板随附在 [`ci/github-actions.yml`](ci/github-actions.yml)（含单元与自包含集成测试）。由于 OAuth 令牌若不含 `workflow` 权限会被 GitHub 拒绝写入 `.github/workflows/`，仓库默认把模板放在 `ci/` 下；你有 `workflow` 权限或直接在 GitHub 网页操作时可将其复制为 `.github/workflows/ci.yml` 一键启用。
 
 ### 目录结构
 
