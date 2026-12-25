@@ -140,7 +140,8 @@ login-hub/
 
 仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。测试规模：15 条单元测试 + 7 条自包含集成测试 + 8 条真插件 E2E。
 
-> 接手维护请看 **[HANDOFF.md](HANDOFF.md)**（代码地图、安全红线、发布流程、已知限制与 Backlog）。
+- **贡献与治理（主管负责制）**：任何改动请走分支 + Pull Request；合并前必须经过 **AI 初审 + 主管 @mengyuruxing 本人批准**（`main` 已开启分支保护，禁止直接推送/强推），详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 PR 模板。
+- **接手维护**请看 **[HANDOFF.md](HANDOFF.md)**（代码地图、安全红线、发布流程、治理规则、已知限制与 Backlog）。
 
 如果你的目标平台是 macOS/Linux，主要替换 `src/server/lib/cryptoV10.js` 中的 DPAPI 封装（`DpapiWorker`）、`ps.js` 与 `processCtl.js` 的 Windows 进程控制即可（Chromium `v10` AES-GCM 加解密、CDP 和 SQLite 逻辑本身跨平台）。
 

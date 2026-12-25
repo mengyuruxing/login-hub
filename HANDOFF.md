@@ -74,12 +74,23 @@ npm run package:ext
 - 宣传片 Movie/视频工程（HyperFrames、配音脚本、分镜、素材）体积较大，不随本仓库分发；如需公开可另建仓库或使用 Git LFS。
 - 可选后续：把 `ci/github-actions.yml` 复制到 `.github/workflows/ci.yml` 启用网页 CI（需要 `workflow` 权限的令牌或在 GitHub 网页操作）；上架官方扩展商店。
 
-## 6. 交接检查清单
+## 6. 治理制度：主管负责制（Maintainer-in-Chief）
+
+本仓库实行**主管负责制**，不是「谁都能直接改主分支」：
+
+- **唯一主管**：`@mengyuruxing`。`main` 已启用分支保护：禁止直接推送 / 强推 / 删除；必须通过 Pull Request、至少 1 个代码所有者批准、新提交后旧批准失效、所有讨论解决后才能合并。
+- **贡献者（人类或 AI Agent）**：Fork 或新建功能分支（`feat/…`、`fix/…`、`docs/…`）→ 提交 PR（按 `.github/pull_request_template.md` 填写）→ 附上 **AI 初审记录**（按本文件第 3 节安全红线逐项核查 + 三套测试结果）→ 等待主管本人批准。不得直接推 `main`、不得绕过审阅合并。
+- **维护者 AI 助手的职责**：收到 PR/Issue 先做初审：读 diff 及相关文件、核对是否触碰 `data/`/`output/`/Cookie/令牌/私人信息、核对或运行三套测试、检查 PowerShell BOM 与插件 CSP 等红线，把「可合并 / 需修改 / 有风险」结论与理由写入 PR 评论；**主管本人未明确批准前不得合并任何外部 PR**，禁止 force push 或改写已推送历史。
+- **主管本人**：最终复核并批准合并；重要改动同样先跑三套测试 + AI 复查留痕；紧急情况下可自行处理，但需在 PR / CHANGELOG 说明。
+- 配套文件：`.github/CODEOWNERS`（全仓库 `* @mengyuruxing`）、`.github/pull_request_template.md`、`.github/ISSUE_TEMPLATE/`、GitHub `main` 分支保护规则。
+
+## 7. 交接检查清单
 
 - [x] 代码开源并推送 `mengyuruxing/login-hub`（`main`）
 - [x] 单元 / 集成 / 插件 E2E 全部通过（15 / 7 / 8）
 - [x] GitHub Release `v1.0.0`（Chromium ZIP、Firefox ZIP、演示 GIF、30 秒短片、主片）
 - [x] B 站演示视频已发布：<https://www.bilibili.com/video/BV1MXSYzSE7L/>
 - [x] 维护交接说明（本文件）；本机部署与私人发布账号等记录由维护者保存在本地私有文件
+- [x] 主管负责制治理文件（CONTRIBUTING、CODEOWNERS、PR/Issue 模板）与 `main` 分支保护
 - [ ] 关注 B 站评论区 / GitHub issue 反馈并迭代
 - [ ] 可选：启用 GitHub Actions、上架官方扩展商店
