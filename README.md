@@ -10,6 +10,14 @@
 
 **English summary:** Login Hub is an open-source, local-only Windows gateway for sharing cookie-based login sessions across AI applications' built-in Chromium/Electron browsers. A matrix of switches mounts (injects) or unmounts (revokes) specific site credentials into each AI's own browser partition. Credentials live in a Windows DPAPI-encrypted vault on disk, the UI never receives raw cookie values, and newly discovered AI browsers are disabled by default.
 
+## 演示视频
+
+[![登录态网关演示](assets/demo.gif)](https://www.bilibili.com/video/BV1MXSYzSE7L/)
+
+- **B站完整演示（约 2 分 29 秒）**：<https://www.bilibili.com/video/BV1MXSYzSE7L/>
+- **下载成片 / 30 秒短片 / 插件商店 ZIP**：见 [GitHub Releases · v1.0.0](https://github.com/mengyuruxing/login-hub/releases/tag/v1.0.0)
+- 演示说明：全片演示数据均为**虚构测试 Cookie + 本地演示站点 `demo.test`**，不含任何真实账号，画面常驻「测试环境 · 虚构测试 Cookie」角标。旁白由本地 IndexTTS-2 合成（参考音色为公开非商用二创音色 `X-D-Lab/TTS-GPT_SoVITS-sunshine_girl`），BGM 与音效由代码合成，B站投稿已如实标注「含AI生成内容」。
+
 ## 功能特性
 
 - **按 AI 分行 + 默认折叠 + 多选批量开关（默认视图）**：每行一个自动识别到的 AI（带真实软件图标），默认折叠只展示 **`一键开` / `一键关`** 和网站总数，一屏看完全部 AI。
@@ -130,7 +138,11 @@ login-hub/
 
 ## 开源说明
 
-仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。如果你的目标平台是 macOS/Linux，主要替换 `src/server/lib/cryptoV10.js` 中的 DPAPI 封装（`DpapiWorker`）、`ps.js` 与 `processCtl.js` 的 Windows 进程控制即可（Chromium `v10` AES-GCM 加解密、CDP 和 SQLite 逻辑本身跨平台）。
+仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。测试规模：15 条单元测试 + 7 条自包含集成测试 + 8 条真插件 E2E。
+
+> 接手维护请看 **[HANDOFF.md](HANDOFF.md)**（代码地图、安全红线、发布流程、已知限制与 Backlog）。
+
+如果你的目标平台是 macOS/Linux，主要替换 `src/server/lib/cryptoV10.js` 中的 DPAPI 封装（`DpapiWorker`）、`ps.js` 与 `processCtl.js` 的 Windows 进程控制即可（Chromium `v10` AES-GCM 加解密、CDP 和 SQLite 逻辑本身跨平台）。
 
 ## License
 
