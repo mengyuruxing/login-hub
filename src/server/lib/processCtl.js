@@ -4,11 +4,12 @@ const { runPowerShell } = require('./ps');
 const { isProtectedCommandLine } = require('./procGuard');
 
 let cache = { at: 0, list: [] };
+const GENERIC_EXE_NAMES = new Set(['electron.exe', 'chrome.exe', 'msedge.exe', 'node.exe', 'firefox.exe', 'webview2.exe']);
 
 async function listProcesses(force = false) {
-  if (!force && Date.now() - cache.at < 1800) return cache.list;
+  if (!force && Date.now() - cache.at < 2000) return cache.list;
   const script = `
-$items = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } | Select-Object ProcessId, Name, ExecutablePath, CommandLine
+$items = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine
 $result = @($items)
 if ($result.Count -eq 0) { '[]' } else { ConvertTo-Json $result -Compress -Depth 3 }
 `;
@@ -28,33 +29,65 @@ function isCaptureProc(p) {
   return p.CommandLine && p.CommandLine.includes('login-hub') && p.CommandLine.includes('capture-profile');
 }
 
-async function findTargetProcesses(target) {
-  const all = await listProcesses(true);
+// 纯函数：从一次进程快照中筛选属于 target 的全部进程（含元数据不可读的主进程）。
+// 某些应用（如提权/受保护的主进程）在 WMI 里 ExecutablePath/CommandLine 为空，
+// 需通过「已匹配子进程的 ParentProcessId」或「进程名精确等于目标 exe 文件名」补回主进程。
+function selectTargetProcesses(all, target) {
   const exe = norm(target.exePath);
+  const exeBase = exe ? path.basename(exe) : '';
   const installDir = exe ? path.dirname(exe).toLowerCase().replace(/\//g, '\\') : '';
   const appDir = norm(target.appDir);
   const userDataDir = norm(target.userDataDir || target.rootDir);
   const portFlag = target.debugPort ? `--remote-debugging-port=${target.debugPort}` : null;
-  return all.filter(p => {
-    if (!p.ProcessId || p.ProcessId === process.pid || isCaptureProc(p) || isProtectedCommandLine(p.CommandLine)) return false;
+  const genericDir = ['desktop', 'programs', 'program files', 'program files (x86)', 'bin', 'app', 'win-unpacked', 'current', 'application', ''].includes(path.basename(installDir).toLowerCase());
+  const matched = [];
+  const matchedIds = new Set();
+  const parentIds = new Set();
+
+  for (const p of all || []) {
+    if (!p || !p.ProcessId || p.ProcessId === process.pid) continue;
+    if (isCaptureProc(p) || isProtectedCommandLine(p.CommandLine)) continue;
     const ep = norm(p.ExecutablePath);
     const cmd = norm(p.CommandLine);
     const pName = norm(p.Name);
-    const baseInstall = path.basename(installDir).toLowerCase();
-    const genericDir = ['desktop', 'programs', 'program files', 'program files (x86)', 'bin', 'app', 'win-unpacked', 'current', 'application', ''].includes(baseInstall);
-    if (exe && ep === exe) return true;
-    if (!genericDir && installDir && !installDir.endsWith('launcher') && ep.startsWith(installDir + '\\')) return true;
-    if (userDataDir && cmd.includes(userDataDir)) return true;
-    if (appDir && cmd.includes(appDir) && appDir.length > 12) return true;
-    if (portFlag && cmd.includes(portFlag) && (!target.exeName || pName === norm(target.exeName) || ep.endsWith(norm(target.exeName || '')))) return true;
-    return false;
-  });
+    let hit = false;
+    if (exe && ep === exe) hit = true;
+    else if (!genericDir && installDir && !installDir.endsWith('launcher') && ep.startsWith(installDir + '\\')) hit = true;
+    else if (userDataDir && cmd.includes(userDataDir)) hit = true;
+    else if (appDir && cmd.includes(appDir) && appDir.length > 12) hit = true;
+    else if (portFlag && cmd.includes(portFlag) && (!target.exeName || pName === norm(target.exeName) || ep.endsWith(norm(target.exeName || '')))) hit = true;
+    else if (!ep && !cmd && exeBase && !GENERIC_EXE_NAMES.has(exeBase) && pName === exeBase) hit = true;
+    if (hit) {
+      matched.push(p);
+      matchedIds.add(p.ProcessId);
+      if (p.ParentProcessId && !matchedIds.has(p.ParentProcessId)) parentIds.add(p.ParentProcessId);
+    }
+  }
+  if (parentIds.size) {
+    for (const p of all || []) {
+      if (!p || matchedIds.has(p.ProcessId) || p.ProcessId === process.pid) continue;
+      if (!parentIds.has(p.ProcessId)) continue;
+      if (isCaptureProc(p) || isProtectedCommandLine(p.CommandLine)) continue;
+      const pName = norm(p.Name);
+      const ep = norm(p.ExecutablePath);
+      if (!exeBase || pName === exeBase || (exe && ep === exe)) {
+        matched.push(p);
+        matchedIds.add(p.ProcessId);
+      }
+    }
+  }
+  return matched;
 }
 
-async function isRunning(target) {
+async function findTargetProcesses(target, { procs = null, force = false } = {}) {
+  const all = procs || await listProcesses(force);
+  return selectTargetProcesses(all, target);
+}
+
+async function isRunning(target, { procs = null } = {}) {
   try {
-    const procs = await findTargetProcesses(target);
-    return procs.length > 0;
+    const list = await findTargetProcesses(target, { procs });
+    return list.length > 0;
   } catch {
     return false;
   }
@@ -66,14 +99,19 @@ async function launch(target, { debugPort, extraArgs = [] } = {}) {
   const args = [];
   if (debugPort) args.push(`--remote-debugging-port=${debugPort}`, '--remote-allow-origins=*');
   args.push(...extraArgs, ...(target.launchArgs || []));
-  const child = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: false });
-  child.unref();
-  cache.at = 0;
-  return child.pid;
+  return await new Promise((resolve, reject) => {
+    const child = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: false });
+    child.once('error', err => reject(err));
+    child.once('spawn', () => {
+      child.unref();
+      cache.at = 0;
+      resolve(child.pid);
+    });
+  });
 }
 
 async function closeGracefully(target, { timeoutMs = 12000, forceAfter = true } = {}) {
-  const procs = await findTargetProcesses(target);
+  const procs = await findTargetProcesses(target, { force: true });
   const pids = procs.map(p => p.ProcessId);
   if (!pids.length) return { closed: true };
   const ids = pids.join(',');
@@ -87,13 +125,13 @@ foreach ($id in $ids) {
   await runPowerShell(script, { timeoutMs: 15000 }).catch(() => {});
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, 600));
+    await new Promise(r => setTimeout(r, 800));
     cache.at = 0;
-    const still = await findTargetProcesses(target);
+    const still = await findTargetProcesses(target, { force: true });
     if (!still.length) return { closed: true, forced: false };
   }
   if (!forceAfter) return { closed: false };
-  const still = await findTargetProcesses(target);
+  const still = await findTargetProcesses(target, { force: true });
   const stopIds = still.map(p => p.ProcessId).join(',');
   if (stopIds) {
     await runPowerShell(`Stop-Process -Id ${stopIds} -Force -ErrorAction SilentlyContinue`, { timeoutMs: 10000 }).catch(() => {});
@@ -103,4 +141,4 @@ foreach ($id in $ids) {
   return { closed: true, forced: true };
 }
 
-module.exports = { listProcesses, findTargetProcesses, isRunning, launch, closeGracefully };
+module.exports = { listProcesses, selectTargetProcesses, findTargetProcesses, isRunning, launch, closeGracefully };

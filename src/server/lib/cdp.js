@@ -82,9 +82,11 @@ async function listTargets(port) {
   return fetchJson(`http://127.0.0.1:${port}/json/list`, 2500);
 }
 
-async function findFreePort(start, end = start + 200) {
+async function findFreePort(start, end = start + 200, exclude = []) {
   const net = require('node:net');
+  const skip = new Set((exclude || []).map(Number));
   for (let p = start; p <= end; p++) {
+    if (skip.has(p)) continue;
     const free = await new Promise(resolve => {
       const srv = net.createServer();
       srv.once('error', () => resolve(false));

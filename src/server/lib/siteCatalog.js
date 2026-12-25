@@ -14,11 +14,11 @@ function rootDomain(rawHost) {
 }
 
 const CATALOG = [
-  { key: 'bilibili', label: '哔哩哔哩（B站）', short: 'B站', domains: ['bilibili.com', 'b23.tv'], color: '#FB7299', verify: 'bilibili' },
+  { key: 'bilibili', label: '哔哩哔哩（B站）', short: 'B站', domains: ['bilibili.com', 'b23.tv', 'bilibili.cn', 'biligame.com'], color: '#FB7299', verify: 'bilibili' },
   { key: 'qq-mail', label: 'QQ邮箱', short: 'QQ邮箱', exactDomains: ['mail.qq.com', 'mail.qq.com.cn'], domains: ['mail.qq.com'], color: '#2B83E6', verify: 'cookie' },
   { key: 'qq', label: 'QQ / 腾讯账号', short: 'QQ', domains: ['qq.com', 'qq.com.cn', 'tencent.com'], color: '#12B7F5', verify: 'cookie' },
   { key: 'wechat', label: '微信网页 / 公众平台', short: '微信', domains: ['weixin.qq.com', 'mp.weixin.qq.com', 'work.weixin.qq.com'], color: '#07C160', verify: 'cookie' },
-  { key: 'outlook', label: 'Outlook / Hotmail 邮箱', short: 'Outlook', domains: ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'hotmail.com', 'live.com'], color: '#0078D4', verify: 'cookie' },
+  { key: 'outlook', label: 'Outlook / Hotmail 邮箱', short: 'Outlook', domains: ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'hotmail.com', 'live.com', 'outlook.cn'], color: '#0078D4', verify: 'cookie' },
   { key: 'gmail', label: 'Gmail 邮箱', short: 'Gmail', domains: ['gmail.com', 'mail.google.com'], color: '#EA4335', verify: 'cookie' },
   { key: 'google', label: 'Google 账号', short: 'Google', domains: ['google.com', 'accounts.google.com', 'google.com.hk'], color: '#4285F4', verify: 'cookie' },
   { key: 'netease-mail', label: '网易邮箱（163 / 126）', short: '网易邮箱', domains: ['mail.163.com', '163.com', 'mail.126.com', '126.com', 'yeah.net'], color: '#D33A31', verify: 'cookie' },
@@ -51,9 +51,10 @@ const CATALOG = [
   { key: 'zhihuishu', label: '智慧树', short: '智慧树', domains: ['zhihuishu.com'], color: '#20c997', verify: 'cookie' },
   { key: 'alipay', label: '支付宝', short: '支付宝', domains: ['alipay.com'], color: '#1677ff', verify: 'cookie' },
   { key: '12306', label: '铁路12306', short: '12306', domains: ['12306.cn'], color: '#1677ff', verify: 'cookie' },
-  { key: 'x-twitter', label: 'X / Twitter', short: 'X', domains: ['x.com', 'twitter.com'], color: '#111111', verify: 'cookie' },
+  { key: 'x-twitter', label: 'X / Twitter', short: 'X', domains: ['x.com', 'twitter.com', 't.co'], color: '#111111', verify: 'cookie' },
   { key: 'yandex', label: 'Yandex', short: 'Yandex', domains: ['yandex.com', 'yandex.ru', 'yandex.com.tr'], color: '#fc3f1d', verify: 'cookie' },
   { key: 'reddit', label: 'Reddit', short: 'Reddit', domains: ['reddit.com', 'redd.it'], color: '#ff4500', verify: 'cookie' },
+  { key: 'steam', label: 'Steam', short: 'Steam', domains: ['steampowered.com', 'steamcommunity.com', 'steam.tv', 'steamgames.com'], color: '#1b2838', verify: 'cookie' },
 ];
 
 // Well-known pure ad-tech / analytics tracking vendors that are not user login accounts.
@@ -75,6 +76,14 @@ const TRACKER_DOMAINS = new Set([
   'sovrn.com', 'spotxchange.com', 'tapad.com', 'theadx.com', 'tidaltv.com', 'tradedoubler.com', 'turn.com',
   'vungle.com', 'yieldmo.com', 'yieldmanager.com', 'zeotap.com', 'adnxs.net', 'stackadapt.com', 'mookie1.com',
   'undertone.com', 'media6degrees.com', 'betweendigital.com', 'tremorhub.com', 'rtbwise.com', 'seedtag.com', 'postrelease.com',
+  'acuityplatform.com', 'adkernel.com', 'admaster.cc', 'bidr.io', 'colossusssp.com', 'hybrid.ai', 'insightexpressai.com',
+  'ladsp.jp', 'liftdsp.com', 'lumadreammachine.com', 'mfadsrvr.com', 'mgid.com', 'ml314.com', 'moloco.com', 'mxptint.net',
+  'nrich.ai', 'panxo.ai', 'pippio.com', 'pmbmonetize.live', 'presage.io', 'primis.tech', 'pro-market.net',
+  'quickresultseeker.com', 'rbstsystems.live', 'reson8.com', 'rezync.com', 'rfihub.com', 'rkdms.com', 'rqtrk.eu',
+  'rtb.mx', 'rtbscale.com', 'semasio.net', 'shinobi.jp', 'simpli.fi', 'sitescout.com', 'smartytech.io', 'smilewanted.com',
+  'sportradarserving.com', 'sundaysky.com', 'teads.tv', 'thedirecthor.com', 'thrtle.com', 'travelaudience.com',
+  'tribalfusion.com', 'trustedstack.com', 'tynt.com', 'unrulymedia.com', 'visx.net', 'w55c.net', 'ymmobi.com', 'zucks.net',
+  'chaxus.com',
 ]);
 
 function isTrackerDomain(domain) {

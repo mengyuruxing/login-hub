@@ -8,6 +8,7 @@ const { scanTargets } = require('./lib/discovery');
 const { siteInfoForHost, isTrackerDomain } = require('./lib/siteCatalog');
 const { runPowerShell } = require('./lib/ps');
 const { BrowserImporter } = require('./lib/browserImport');
+const processCtl = require('./lib/processCtl');
 const { extractIconsBatch } = require('./lib/icons');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -34,6 +35,7 @@ class LoginHubCore {
     this.pending = new Map();
     this.scanning = false;
     this.ticking = false;
+    this.runtimeRefreshing = null;
   }
 
   async loadOrCreateExtToken() {
@@ -233,25 +235,37 @@ class LoginHubCore {
       }
     } catch {}
 
-    this.timer = setInterval(() => this.tick().catch(() => {}), 3500);
+    this.timer = setInterval(() => this.tick().catch(() => {}), 5000);
     this.timer.unref?.();
     return this;
   }
 
   async refreshRuntimes(force = false) {
-    if (!force && Date.now() - this.runtimeCacheAt < 4000) return this.runtimeCache;
-    const map = new Map();
-    const visible = this.state.visibleTargets();
-    for (const t of visible) {
-      try {
-        map.set(t.id, await this.adapter.runtime(t));
-      } catch {
-        map.set(t.id, { mode: 'closed', label: '状态未知', running: false, online: false });
-      }
+    if (!force && Date.now() - this.runtimeCacheAt < 5000) return this.runtimeCache;
+    if (this.runtimeRefreshing) {
+      if (!force) return this.runtimeCache;
+      await this.runtimeRefreshing.catch(() => {});
     }
-    this.runtimeCache = map;
-    this.runtimeCacheAt = Date.now();
-    return map;
+    const task = (async () => {
+      const procs = await processCtl.listProcesses(true);
+      const map = new Map();
+      for (const t of this.state.visibleTargets()) {
+        try {
+          map.set(t.id, await this.adapter.runtime(t, { procs }));
+        } catch {
+          map.set(t.id, { mode: 'closed', label: '状态未知', running: false, online: false });
+        }
+      }
+      this.runtimeCache = map;
+      this.runtimeCacheAt = Date.now();
+      return map;
+    })();
+    this.runtimeRefreshing = task;
+    try {
+      return await task;
+    } finally {
+      if (this.runtimeRefreshing === task) this.runtimeRefreshing = null;
+    }
   }
 
   targetRuntime(t) {

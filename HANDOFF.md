@@ -32,7 +32,7 @@
 | `extension/` | 零构建 MV3 插件：`chrome.cookies` 后台同步、自动配对、端口探测、并发同步合并、CSP 出站锁死回环；`manifest.key` 固定本地 ID |
 | `src/ui/` | 原生 HTML/CSS/JS 界面（Magpie 骨架 + 苹果风）：折叠 AI 行、一键开/关、多选批量、统一「导入登录态」三标签页、设置项 |
 | `scripts/` | `deploy.ps1`、`open-ui.ps1`、`make-icon.js`、`package-extension.js`、`integration-test.js`、`extension-e2e.js` |
-| `tests/unit.test.js` | 15 条单元测试（v10 加解密、站点归并、跟踪过滤、procGuard、aiPrompt、自动配对策略等） |
+| `tests/unit.test.js` | 18 条单元测试（v10 加解密、站点归并、跟踪过滤、procGuard、aiPrompt、自动配对策略等） |
 | `ci/github-actions.yml` | CI 模板（windows-latest + Node 24 单元与集成测试）；因 OAuth 令牌缺 `workflow` scope 暂存 `ci/`，在 GitHub 网页复制到 `.github/workflows/ci.yml` 即可启用 |
 | `assets/demo.gif` | README 演示 GIF（960px / 12fps / 9.5 秒） |
 
@@ -50,7 +50,7 @@
 
 ```powershell
 # 改代码后先跑全量测试（默认需要 Windows + Node >= 22.14，推荐 24）
-npm test                     # 15 条单元测试
+npm test                     # 18 条单元测试
 npm run test:integration     # 7 条集成测试（自带合成 Chromium SQLite 沙盒，不依赖本机预装软件）
 npm run test:extension       # 8 条真插件 E2E（隔离临时 Edge、隔离端口，不碰生产环境）
 
@@ -87,7 +87,7 @@ npm run package:ext
 ## 7. 交接检查清单
 
 - [x] 代码开源并推送 `mengyuruxing/login-hub`（`main`）
-- [x] 单元 / 集成 / 插件 E2E 全部通过（15 / 7 / 8）
+- [x] 单元 / 集成 / 插件 E2E 全部通过（18 / 7 / 8）
 - [x] GitHub Release `v1.0.0`（Chromium ZIP、Firefox ZIP、演示 GIF、30 秒短片、主片）
 - [x] B 站演示视频已发布：<https://www.bilibili.com/video/BV1MXSYzSE7L/>
 - [x] 维护交接说明（本文件）；本机部署与私人发布账号等记录由维护者保存在本地私有文件

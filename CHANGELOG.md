@@ -28,6 +28,11 @@
 - GitHub Release `v1.0.0` 归档 Chromium/Edge 与 Firefox 插件商店 ZIP、演示 GIF、主片与短片 MP4；新增 `HANDOFF.md` 维护交接说明。
 - 新增广告跟踪域名过滤与「清理广告分组」、同站多域合并迁移、批量开关单事务写入、AI 行折叠与多选批量、`/api/ai-prompt` 提示词生成、插件并发同步合并等优化。
 
+### 修复（2026-12-25 后续）
+- **页面卡顿**：运行时检测从「每个 AI 各起一次 PowerShell 枚举进程」改为「单次进程快照 + 5 秒缓存 + 并发去重」，状态接口首包从秒级降到约 30ms；前端轮询降为 5 秒且仅在状态签名变化时重绘。
+- **实时接入失败（Capy / DeepSeek Harness 等）**：补全 WMI 中 `ExecutablePath/CommandLine` 为空的管理员主进程识别（通过子进程父 PID 与进程名匹配）；在线判断改为直接探测 CDP 端口；调试端口分配排除已被其他 AI 占用的端口；无法关闭管理员权限目标时给出明确可操作提示而非模糊超时。
+- **两个浏览器重叠账号未合并**：扩充站点目录（B站合并 `bilibili.cn`/`biligame.com`，Outlook 加 `outlook.cn`，Steam 合并 steamcommunity/steampowered/steam.tv，X/Twitter 加 `t.co`）并继续扩充 `TRACKER_DOMAINS` 广告跟踪过滤；升级后自动合并旧分组并清理跟踪卡。
+
 ### 安全与隐私
 
 - 保险库 `vault.dpapi` 与插件配对令牌 `ext-token.dpapi` 均以 Windows DPAPI（当前用户）加密落盘；`data/` 与 `output/` 被 `.gitignore` 排除。

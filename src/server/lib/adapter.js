@@ -49,16 +49,16 @@ class Adapter {
     return key;
   }
 
-  async runtime(target) {
-    const running = await processCtl.isRunning(target);
-    if (!running) return { mode: 'closed', label: '未运行（支持离线直写）', running: false, online: false };
-    if (target.debugPort) {
-      const procs = await processCtl.listProcesses();
-      const ownsPort = procs.some(p => p.CommandLine && p.CommandLine.includes(`--remote-debugging-port=${target.debugPort}`));
-      if (ownsPort && await isPortCdp(target.debugPort)) {
-        return { mode: 'online', label: '实时控制已连接', running: true, online: true };
-      }
+  async runtime(target, opts = {}) {
+    // 调试端口能响应即视为在线，避免进程快照缓存滞后把在线目标误判为未运行
+    if (target.debugPort && await isPortCdp(target.debugPort)) {
+      return { mode: 'online', label: '实时控制已连接', running: true, online: true };
     }
+    const procs = opts.procs || null;
+    const running = procs
+      ? processCtl.selectTargetProcesses(procs, target).length > 0
+      : await processCtl.isRunning(target);
+    if (!running) return { mode: 'closed', label: '未运行（支持离线直写）', running: false, online: false };
     return { mode: 'running_uncontrolled', label: '运行中（未接入实时控制）', running: true, online: false };
   }
 
@@ -282,9 +282,11 @@ class Adapter {
   async connectTarget(target, { restartIfNeeded = false } = {}) {
     const { findFreePort } = require('./cdp');
     if (!target.exePath) throw new Error('未找到主程序 exe，请先手动指定');
-    let port = target.debugPort;
-    if (!port) {
-      port = await findFreePort(9310, 9499);
+    const allTargets = this.state && this.state.data && this.state.data.targets ? Object.values(this.state.data.targets) : [];
+    const usedPorts = new Set(allTargets.filter(t => t && t.id !== target.id && t.debugPort).map(t => Number(t.debugPort)));
+    let port = Number(target.debugPort) || 0;
+    if (!port || usedPorts.has(port)) {
+      port = await findFreePort(9310, 9499, [...usedPorts]);
       this.state.setTargetDebugPort(target.id, port);
     }
     target.debugPort = port;
@@ -297,13 +299,29 @@ class Adapter {
     }
     if (rt.mode === 'running_uncontrolled') {
       await processCtl.closeGracefully(target, { timeoutMs: 12000, forceAfter: true });
+      let left = await processCtl.findTargetProcesses(target, { force: true });
+      if (left.length) {
+        await new Promise(r => setTimeout(r, 800));
+        await processCtl.closeGracefully(target, { timeoutMs: 4000, forceAfter: true });
+        left = await processCtl.findTargetProcesses(target, { force: true });
+      }
+      if (left.length) {
+        const err = new Error(`无法关闭「${target.name || '该 AI'}」：它可能正以管理员权限运行，而网关当前是普通权限（Windows 不允许普通权限结束管理员进程），因此没法重启它来开启实时控制。解决办法：① 完全退出该应用（含托盘图标）后，用普通方式重新打开它（不要选“以管理员身份运行”），再回来点接入；② 或者以管理员身份运行「登录态网关」后再点接入。也可以直接使用“关闭后自动写入”的离线方式，功能完全够用。`);
+        err.code = 'TARGET_ELEVATED_OR_LOCKED';
+        throw err;
+      }
     }
-    await processCtl.launch(target, { debugPort: port });
+    try {
+      await processCtl.launch(target, { debugPort: port });
+    } catch (e) {
+      const err = new Error(`无法启动「${target.name || '该 AI'}」并附加调试端口：${e.message || e}。如果该应用需要管理员权限，请以管理员身份运行网关，或改用关闭后自动写入。`);
+      err.code = 'LAUNCH_FAILED';
+      throw err;
+    }
     const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 800));
-      const r2 = await this.runtime({ ...target, debugPort: port });
-      if (r2.mode === 'online') return { ok: true, port };
+      await new Promise(r => setTimeout(r, 600));
+      if (await isPortCdp(port)) return { ok: true, port };
     }
     let restored = false;
     try {
@@ -312,7 +330,7 @@ class Adapter {
         restored = true;
       }
     } catch {}
-    const err = new Error(`重启后未检测到内部控制端口（启动器可能未转发调试参数）。${restored ? '已为你正常重新打开该应用；' : ''}你也可以使用“关闭后自动写入”的离线方式。`);
+    const err = new Error(`重启后未检测到内部控制端口（该应用可能不支持调试参数或启动器未转发）。${restored ? '已为你正常重新打开该应用；' : ''}你也可以使用“关闭后自动写入”的离线方式。`);
     err.code = 'CDP_START_TIMEOUT';
     throw err;
   }

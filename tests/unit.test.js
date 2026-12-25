@@ -225,3 +225,53 @@ test("Vault upsert merges same site with rootDomain precision and filters tracke
   const vals = vault.data.sites[0].cookies.map(c => c.value).sort();
   assert.deepEqual(vals, ['1-updated', '2']);
 });
+
+test("process selection recovers elevated/blank-metadata main process by children and name", () => {
+  const { selectTargetProcesses } = require('../src/server/lib/processCtl');
+  const target = {
+    exePath: 'C:\\Users\\u\\AppData\\Local\\Programs\\Capy\\Capy.exe',
+    appDir: 'C:\\Users\\u\\AppData\\Roaming\\Capy',
+    userDataDir: 'C:\\Users\\u\\AppData\\Roaming\\Capy',
+  };
+  const all = [
+    { ProcessId: 100, ParentProcessId: 1, Name: 'explorer.exe', ExecutablePath: 'C:\\Windows\\explorer.exe', CommandLine: 'explorer' },
+    { ProcessId: 500, ParentProcessId: 1, Name: 'Capy.exe', ExecutablePath: '', CommandLine: '' },
+    { ProcessId: 501, ParentProcessId: 500, Name: 'Capy.exe', ExecutablePath: target.exePath, CommandLine: '"Capy.exe" --type=renderer --user-data-dir="' + target.userDataDir + '"' },
+  ];
+  const matched = selectTargetProcesses(all, target);
+  const ids = matched.map(p => p.ProcessId).sort((a, b) => a - b);
+  assert.deepEqual(ids, [500, 501]);
+
+  // Only-name fallback for blank metadata main process before children appear
+  const onlyMain = selectTargetProcesses([all[1]], target);
+  assert.deepEqual(onlyMain.map(p => p.ProcessId), [500]);
+});
+
+test("same brand aliases merge into one site group (bilibili.cn / steam / x-twitter)", () => {
+  const { siteInfoForHost, groupCookies } = require('../src/server/lib/siteCatalog');
+  assert.equal(siteInfoForHost('bilibili.cn').groupKey, siteInfoForHost('bilibili.com').groupKey);
+  assert.equal(siteInfoForHost('biligame.com').groupKey, siteInfoForHost('bilibili.com').groupKey);
+  assert.equal(siteInfoForHost('steamcommunity.com').groupKey, siteInfoForHost('steampowered.com').groupKey);
+  assert.equal(siteInfoForHost('t.co').groupKey, siteInfoForHost('x.com').groupKey);
+  const g = groupCookies([
+    { domain: '.bilibili.com', name: 'SESSDATA', value: 'a' },
+    { domain: '.bilibili.cn', name: 'DedeUserID', value: 'b' },
+    { domain: '.biligame.com', name: 'x', value: 'c' },
+  ]);
+  assert.equal(g.length, 1);
+  assert.equal(g[0].label, '哔哩哔哩（B站）');
+  assert.equal(g[0].cookieCount, 3);
+  assert.equal(require('../src/server/lib/siteCatalog').isTrackerDomain('acuityplatform.com'), true);
+});
+
+test("findFreePort skips excluded ports", async () => {
+  const net = require('node:net');
+  const { findFreePort } = require('../src/server/lib/cdp');
+  const probe = net.createServer();
+  await new Promise(r => probe.listen(0, '127.0.0.1', r));
+  const busy = probe.address().port;
+  await new Promise(r => probe.close(r));
+  const p = await findFreePort(busy, busy + 5, [busy]);
+  assert.notEqual(p, busy);
+  assert.ok(p > busy && p <= busy + 5);
+});

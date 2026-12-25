@@ -28,6 +28,7 @@
     authFailed: false,
     expandedTargets: new Set(),
     rowSelections: {},
+    lastSig: null,
   };
   try { (JSON.parse(sessionStorage.getItem('login_hub_expanded_rows') || '[]') || []).forEach(id => S.expandedTargets.add(id)); } catch {}
 
@@ -138,10 +139,23 @@
     return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
+  function stateSignature(s) {
+    return JSON.stringify([
+      s.revision,
+      (s.targets || []).map(t => [t.id, t.mode, t.online, t.debugPort, t.switchesEnabledCount]),
+      s.cells || {},
+      (s.sites || []).length,
+      s.settings || {},
+      s.extension && [s.extension.lastPingAt, s.extension.recentSyncs?.[0]?.at],
+      s.capture && s.capture.running,
+    ]);
+  }
+
   async function refresh(render = true) {
     try {
       const data = await api('/api/state');
       S.data = data;
+      S.lastSig = stateSignature(data);
       S.authFailed = false;
       applyAppearance(data.settings);
       if (render && !S.modal) renderApp();
@@ -1380,15 +1394,19 @@
 
   setInterval(async () => {
     if (document.visibilityState !== 'visible') return;
-    if (S.modal) return;
+    if (S.modal || S.busy.size) return;
     try {
-      S.data = await api('/api/state');
-      applyAppearance(S.data.settings);
+      const st = await api('/api/state');
+      const sig = stateSignature(st);
+      if (sig === S.lastSig) return;
+      S.lastSig = sig;
+      S.data = st;
+      applyAppearance(st.settings);
       if (S.view === 'matrix') renderMatrixTable();
       else if (S.view === 'targets') renderTargetsPage();
       else if (S.view === 'vault') renderVaultPage();
     } catch {}
-  }, 3500);
+  }, 5000);
 
   refresh(true);
 })();
