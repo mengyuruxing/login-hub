@@ -11,6 +11,10 @@
 - **预检（OPTIONS）只回显允许的 Origin**：`/api/ext/auto-pair`、`/api/ext/ping`、`/api/ext/push` 的 CORS 预检只在来源被允许时返回 `Access-Control-Allow-Origin: <origin>` 与 `Access-Control-Allow-Private-Network: true`（带 `Vary: Origin`），未允许来源返回 403 且不携带放行头。
 - **插件首次默认改为白名单 + 先确认再同步**：`scopeMode` 默认 `'whitelist'`、新增 `consentGiven`（旧用户已同步过的视为已确认）；安装/启动/打开弹窗只自动配对令牌，不再未经确认自动推送 Cookie；白名单为空时点击同步直接本地拦截并提示；切换到「全部网站」或首次开启自动后台同步均弹窗确认。网关界面「一键安装」轮询与「交给 AI 装」提示词同步改为引导用户在弹窗确认首次同步。
 
+### 修复
+
+- **WorkBuddy / OpenCode 内置浏览器未被识别**：支持扫描 WorkBuddy 非 Roaming 数据目录（仅识别 `agent-browser-preview-webview` 内置浏览器分区，避免把账号级 webview 分区重复列出）与 OpenCode 的独立 CEF 引擎配置（`browser-profile-*` 下 `Default\Network\Cookies`）；OpenCode 运行时改为跟踪 `opencode-browser-engine.exe` 并标记为仅离线直写，主程序常驻不再阻塞空闲后的自动写入；ZCode 的 `zcode-embedded-browser` 分区在产生 Cookies 后按原识别逻辑自动出现。
+
 ## [1.0.0] - 2026-12-24
 
 首个开源候选版本（MIT License）。
