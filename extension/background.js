@@ -6,11 +6,12 @@ if (typeof LHShared === 'undefined' && typeof importScripts === 'function') {
 const DEFAULTS = {
   bridgeUrl: 'http://127.0.0.1:18765',
   pairToken: '',
-  scopeMode: 'all',
+  scopeMode: 'whitelist',
   whitelist: [],
   customWhitelistText: '',
   autoSync: false,
   autoSyncMinutes: 15,
+  consentGiven: false,
 };
 
 let inflightSync = null;
@@ -19,12 +20,21 @@ let lastAutoSyncAt = 0;
 
 function getConfig() {
   return new Promise(resolve => {
-    chrome.storage.local.get(DEFAULTS, items => resolve({ ...DEFAULTS, ...items }));
+    chrome.storage.local.get(DEFAULTS, items => {
+      const merged = { ...DEFAULTS, ...items };
+      // 旧版用户若此前已手动同步过（有 lastSyncAt），视为已确认过范围；全新安装默认未确认。
+      if (items.consentGiven === undefined) merged.consentGiven = Boolean(items.lastSyncAt);
+      resolve(merged);
+    });
   });
 }
 
 function saveConfig(patch) {
   return new Promise(resolve => chrome.storage.local.set(patch, resolve));
+}
+
+function hasSyncScope(cfg) {
+  return Boolean(cfg.pairToken) && (cfg.scopeMode !== 'whitelist' || (Array.isArray(cfg.whitelist) && cfg.whitelist.length > 0));
 }
 
 function fetchWithTimeout(url, options, timeoutMs = 12000) {
@@ -66,13 +76,15 @@ async function autoPairFromGateway(reason = 'auto') {
   return data;
 }
 
-async function ensureAutoPairAndSync() {
+async function ensureAutoPairAndMaybeSync() {
   let cfg = await getConfig();
   if (!cfg.pairToken) {
     try { await autoPairFromGateway('startup'); cfg = await getConfig(); } catch {}
   }
-  if (cfg.pairToken && !cfg.lastSyncAt) {
-    try { await syncCookies('auto-pair'); } catch {}
+  // 安全默认：自动配对仅换取令牌，不向网关推送任何 Cookie。
+  // 自动推送必须同时满足：用户开启自动同步 + 已确认范围（consentGiven）+ 范围非空。
+  if (cfg.autoSync && cfg.consentGiven && hasSyncScope(cfg) && Date.now() - (cfg.lastSyncAt || 0) > 60000) {
+    try { await syncCookies('auto-consented'); } catch {}
   }
 }
 
@@ -99,6 +111,9 @@ async function performSyncCookies(reason) {
   if (!cfg.pairToken) throw new Error('尚未配对，请先粘贴网关里的配对信息完成配对');
   const base = LHShared.normalizeBridgeUrl(cfg.bridgeUrl);
   try {
+    if (cfg.scopeMode === 'whitelist' && !cfg.whitelist.length) {
+      throw new Error('白名单为空：请先勾选至少一个要同步的网站（或点击「全部网站」并确认），不会同步任何 Cookie');
+    }
     const allCookies = await new Promise((resolve, reject) => {
       chrome.cookies.getAll({}, cs => {
         if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
@@ -107,7 +122,7 @@ async function performSyncCookies(reason) {
     });
     const scoped = LHShared.filterCookiesByScope(allCookies, cfg.scopeMode, cfg.whitelist);
     if (cfg.scopeMode === 'whitelist' && !scoped.length) {
-      throw new Error('当前是「指定网站」模式且白名单内没有匹配到 Cookie，请先确认已登录对应网站');
+      throw new Error('当前「指定网站」白名单内的域名在该浏览器暂无已登录 Cookie，请确认已登录或调整白名单');
     }
 
     const res = await fetchWithTimeout(`${base}/api/ext/push`, {
@@ -121,6 +136,7 @@ async function performSyncCookies(reason) {
     const now = Date.now();
     if (reason !== 'manual') lastAutoSyncAt = now;
     await saveConfig({
+      consentGiven: true,
       lastSyncAt: now,
       lastStatus: 'ok',
       lastCookieCount: scoped.length,
@@ -144,8 +160,8 @@ function rebuildAlarm() {
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => { setTimeout(() => ensureAutoPairAndSync().then(rebuildAlarm), 1200); });
-setTimeout(() => ensureAutoPairAndSync().then(rebuildAlarm), 800);
+chrome.runtime.onInstalled.addListener(() => { setTimeout(() => ensureAutoPairAndMaybeSync().then(rebuildAlarm), 1200); });
+setTimeout(() => ensureAutoPairAndMaybeSync().then(rebuildAlarm), 800);
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get(['bridgeUrl'], items => {
@@ -158,13 +174,13 @@ chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'lhAutoPair') {
     getConfig().then(cfg => {
       if (cfg.pairToken) chrome.alarms.clear('lhAutoPair', () => {});
-      else ensureAutoPairAndSync().then(rebuildAlarm).catch(() => {});
+      else ensureAutoPairAndMaybeSync().then(rebuildAlarm).catch(() => {});
     });
     return;
   }
   if (alarm.name !== 'lhAutoSync') return;
   getConfig().then(cfg => {
-    if (cfg.autoSync && cfg.pairToken && Date.now() - lastAutoSyncAt > 60000) {
+    if (cfg.autoSync && cfg.consentGiven && hasSyncScope(cfg) && Date.now() - lastAutoSyncAt > 60000) {
       syncCookies('alarm').catch(() => {});
     }
   });
@@ -172,21 +188,23 @@ chrome.alarms.onAlarm.addListener(alarm => {
 
 chrome.cookies.onChanged.addListener(() => {
   getConfig().then(cfg => {
-    if (!cfg.autoSync || !cfg.pairToken) return;
+    if (!cfg.autoSync || !cfg.consentGiven || !hasSyncScope(cfg)) return;
     clearTimeout(lastCookieChangeTimer);
     lastCookieChangeTimer = setTimeout(() => {
       getConfig().then(c => {
-        if (c.autoSync && Date.now() - lastAutoSyncAt > 60000) syncCookies('auto').catch(() => {});
+        if (c.autoSync && c.consentGiven && hasSyncScope(c) && Date.now() - lastAutoSyncAt > 60000) syncCookies('auto').catch(() => {});
       });
     }, 20000);
   });
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  setTimeout(() => ensureAutoPairAndSync().then(rebuildAlarm).catch(() => {}), 1500);
+  setTimeout(() => ensureAutoPairAndMaybeSync().then(rebuildAlarm).catch(() => {}), 1500);
   getConfig().then(cfg => {
     rebuildAlarm();
-    if (cfg.autoSync && cfg.pairToken) setTimeout(() => syncCookies('startup').catch(() => {}), 5000);
+    if (cfg.autoSync && cfg.consentGiven && hasSyncScope(cfg)) setTimeout(() => {
+      getConfig().then(c => { if (c.autoSync && c.consentGiven && hasSyncScope(c)) syncCookies('startup').catch(() => {}); });
+    }, 5000);
   });
 });
 
@@ -209,6 +227,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return sendResponse({ ok: true, info: r });
       }
       if (msg.type === 'SYNC_NOW') {
+        await saveConfig({ consentGiven: true });
         const r = await syncCookies('manual');
         return sendResponse(r);
       }
@@ -218,7 +237,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return sendResponse({ ok: true });
       }
       if (msg.type === 'GET_CONFIG') {
-        await ensureAutoPairAndSync().catch(() => {});
+        await ensureAutoPairAndMaybeSync().catch(() => {});
         return sendResponse({ ok: true, config: await getConfig() });
       }
       return sendResponse({ ok: false, error: '未知指令' });

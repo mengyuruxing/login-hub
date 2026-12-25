@@ -190,14 +190,31 @@ async function testHttpApi() {
     const badToggle = await fetch(`http://127.0.0.1:${rt.port}/api/toggle`, { method: 'POST', headers: { 'X-Hub-Token': rt.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ siteId: 'nope', targetId: 'nope', on: true }) });
 
     // Extension bridge auth + push + CORS + vault grouping verification
+    const { fixedExtensionIdFromDir } = require("../src/server/lib/extensionId");
+    const fixedId = fixedExtensionIdFromDir(require("path").join(__dirname, "..", "extension"));
+    const fixedOrigin = "chrome-extension://" + fixedId;
+    const otherExtOrigin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const dp = new DpapiWorker();
     let extToken = "";
     try { extToken = (await dp.unprotect(fs.readFileSync(path.join(dataDir, "ext-token.dpapi")))).toString("utf8"); } finally { dp.dispose(); }
-    const badPush = await fetch(`http://127.0.0.1:${rt.port}/api/ext/push`, { method: "POST", headers: { "Content-Type": "application/json", "X-Ext-Token": "wrong" }, body: JSON.stringify({ cookies: [] }) });
-    const preflight = await fetch(`http://127.0.0.1:${rt.port}/api/ext/push`, { method: "OPTIONS", headers: { Origin: "chrome-extension://abcdefghijklmnop" } });
+    const badPush = await fetch(`http://127.0.0.1:${rt.port}/api/ext/push`, { method: "POST", headers: { "Content-Type": "application/json", "X-Ext-Token": "wrong", Origin: fixedOrigin }, body: JSON.stringify({ cookies: [] }) });
+    const preflight = await fetch(`http://127.0.0.1:${rt.port}/api/ext/push`, { method: "OPTIONS", headers: { Origin: fixedOrigin } });
+    const preflightBad = await fetch(`http://127.0.0.1:${rt.port}/api/ext/push`, { method: "OPTIONS", headers: { Origin: otherExtOrigin, "Access-Control-Request-Headers": "x-ext-token,content-type" } });
+    const preflightWeb = await fetch(`http://127.0.0.1:${rt.port}/api/ext/auto-pair`, { method: "OPTIONS", headers: { Origin: "https://evil.example.com" } });
+    // Other extension ID with a VALID token must be rejected under default fixed-only policy
+    const otherExtPush = await fetch(`http://127.0.0.1:${rt.port}/api/ext/push`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Ext-Token": extToken, Origin: otherExtOrigin },
+      body: JSON.stringify({ cookies: [{ domain: ".bilibili.com", name: "evil_push", value: "nope", path: "/" }] })
+    });
+    const spoofLoopbackPush = await fetch(`http://127.0.0.1:${rt.port}/api/ext/push`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Ext-Token": extToken, Origin: "http://127.0.0.1.evil.com" },
+      body: JSON.stringify({ cookies: [] })
+    });
     const pushRes = await fetch(`http://127.0.0.1:${rt.port}/api/ext/push`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Ext-Token": extToken, Origin: "chrome-extension://abcdefghijklmnop" },
+      headers: { "Content-Type": "application/json", "X-Ext-Token": extToken, Origin: fixedOrigin },
       body: JSON.stringify({ cookies: [
         { domain: ".bilibili.com", name: "SESSDATA", value: "ext_secret_123", path: "/", secure: true, httpOnly: true },
         { domain: "mail.qq.com", name: "qq_mail_ext", value: "ext_secret_456", path: "/" }
@@ -212,19 +229,20 @@ async function testHttpApi() {
       await fetch(`http://127.0.0.1:${rt.port}/api/sites/${encodeURIComponent(s.id)}/delete`, { method: "POST", headers: { "X-Hub-Token": rt.token } });
     }
 
-    // Auto-pair policy verification (default flexible + optional fixed-only, web origins always blocked)
-    const { fixedExtensionIdFromDir } = require("../src/server/lib/extensionId");
-    const fixedId = fixedExtensionIdFromDir(require("path").join(__dirname, "..", "extension"));
+    // Auto-pair policy verification (default fixed-only; explicit opt-in any-extension; web origins always blocked)
     const postAp = (origin) => fetch(`http://127.0.0.1:${rt.port}/api/ext/auto-pair`, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: "{}" });
+    const setPolicy = (policy) => fetch(`http://127.0.0.1:${rt.port}/api/settings`, { method: "POST", headers: { "X-Hub-Token": rt.token, "Content-Type": "application/json" }, body: JSON.stringify({ autoPairPolicy: policy }) });
     const apEvil = await postAp("https://evil.example.com");
-    const otherExtOrigin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const apOtherFlex = await postAp(otherExtOrigin);
-    await fetch(`http://127.0.0.1:${rt.port}/api/settings`, { method: "POST", headers: { "X-Hub-Token": rt.token, "Content-Type": "application/json" }, body: JSON.stringify({ autoPairPolicy: "fixed-only" }) });
+    const apOtherDefault = await postAp(otherExtOrigin);
+    const apFixedDefault = await postAp(fixedOrigin);
+    await setPolicy("any-extension");
+    const apOtherExplicitLoose = await postAp(otherExtOrigin);
+    await setPolicy("fixed-only");
     const apOtherStrict = await postAp(otherExtOrigin);
-    const apExactStrict = await postAp("chrome-extension://" + fixedId);
+    const apExactStrict = await postAp(fixedOrigin);
     const apj = await apExactStrict.json();
-    log("自动配对策略：默认兼容多扩展、可收紧固定 ID，网页来源始终拒绝", apEvil.status === 401 && apOtherFlex.status === 200 && apOtherStrict.status === 401 && apExactStrict.status === 200 && apj.pairToken === extToken, { evil: apEvil.status, flexOther: apOtherFlex.status, strictOther: apOtherStrict.status, strictFixed: apExactStrict.status });
-    log("插件桥接口鉴权/CORS预检/网站识别与零明文泄漏", badPush.status === 401 && preflight.status === 204 && pushRes.status === 200 && pushJson.ok && hasBili && hasMail && !leak, { badPush: badPush.status, preflight: preflight.status, siteCount: pushJson.siteCount, hasBili, hasMail, leak });
+    log("自动配对策略：默认仅固定 ID、显式设置可放宽，网页与其他扩展默认拒绝", apEvil.status === 401 && apOtherDefault.status === 401 && apFixedDefault.status === 200 && apOtherExplicitLoose.status === 200 && apOtherStrict.status === 401 && apExactStrict.status === 200 && apj.pairToken === extToken, { evil: apEvil.status, otherDefault: apOtherDefault.status, fixedDefault: apFixedDefault.status, otherLoose: apOtherExplicitLoose.status, strictOther: apOtherStrict.status, strictFixed: apExactStrict.status });
+    log("插件桥接口令牌+固定ID双校验、预检仅回显允许来源与零明文泄漏", badPush.status === 401 && preflight.status === 204 && preflight.headers.get("access-control-allow-origin") === fixedOrigin && preflight.headers.get("access-control-allow-private-network") === "true" && preflightBad.status === 403 && !preflightBad.headers.get("access-control-allow-origin") && preflightBad.headers.get("access-control-allow-private-network") !== "true" && preflightWeb.status === 403 && !preflightWeb.headers.get("access-control-allow-origin") && otherExtPush.status === 401 && spoofLoopbackPush.status === 401 && pushRes.status === 200 && pushJson.ok && hasBili && hasMail && !leak, { badPush: badPush.status, preflight: preflight.status, preflightBad: preflightBad.status, preflightWeb: preflightWeb.status, otherExtPush: otherExtPush.status, spoofLoopbackPush: spoofLoopbackPush.status, siteCount: pushJson.siteCount, hasBili, hasMail, leak });
 
     log('HTTP API 鉴权与状态接口', unauth.status === 401 && auth.status === 200 && html.status === 200 && badToggle.status === 400 && Array.isArray(authJson.sites) && hasVaultFilesEncrypted, { unauth: unauth.status, auth: auth.status, badToggle: badToggle.status });
     void serialized;

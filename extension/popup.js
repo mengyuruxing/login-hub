@@ -55,6 +55,7 @@ function applyConfigToUi() {
   $('#segAll').classList.toggle('active', cfg.scopeMode !== 'whitelist');
   $('#segWhite').classList.toggle('active', cfg.scopeMode === 'whitelist');
   $('#whiteBox').classList.toggle('hidden', cfg.scopeMode !== 'whitelist');
+  $('#segWhite').title = '默认模式：只同步勾选网站，白名单为空时不会推送任何 Cookie';
   $('#autoSwitch').setAttribute('aria-checked', String(Boolean(cfg.autoSync)));
   $('#intervalSel').value = String(cfg.autoSyncMinutes || 15);
   $('#lastInfo').textContent = cfg.lastSyncAt
@@ -96,6 +97,10 @@ $('#manualPairBtn').addEventListener('click', async () => {
 $('#toggleManualBtn').addEventListener('click', () => $('#manualFields').classList.toggle('hidden'));
 
 $('#segAll').addEventListener('click', async () => {
+  if (cfg.scopeMode !== 'all' && typeof confirm === 'function') {
+    const ok = confirm('切换到「全部网站」模式？\n\n开启后，手动同步或已开启的自动同步会把当前浏览器所有网站的 Cookie 推送给本机网关（127.0.0.1）。\n\n更建议保持「指定网站」白名单模式，只勾选需要的网站。');
+    if (!ok) { applyConfigToUi(); return; }
+  }
   await sendMsg({ type: 'SAVE_SETTINGS', patch: { scopeMode: 'all' } });
   cfg.scopeMode = 'all'; applyConfigToUi();
 });
@@ -108,7 +113,17 @@ $('#siteChecks').addEventListener('change', saveWhitelist);
 $('#customDomains').addEventListener('change', saveWhitelist);
 
 $('#syncBtn').addEventListener('click', async () => {
-  if (cfg.scopeMode === 'whitelist') await saveWhitelist();
+  if (cfg.scopeMode === 'whitelist') {
+    await saveWhitelist();
+    cfg.whitelist = collectWhitelist();
+    if (!cfg.whitelist.length) {
+      showResult('当前为「指定网站」模式但白名单为空：请先勾选至少一个要同步的网站，或点「全部网站」并确认后再同步（本次未发送任何 Cookie）。', true);
+      return;
+    }
+  } else if (!cfg.consentGiven && typeof confirm === 'function') {
+    const ok = confirm('确认将当前浏览器全部网站的 Cookie 同步到本机网关吗？\n\n仅发送到 127.0.0.1 本机网关，不上传外网。');
+    if (!ok) return;
+  }
   const b = $('#syncBtn'); b.disabled = true; b.textContent = '正在同步…';
   try {
     const r = await sendMsg({ type: 'SYNC_NOW' });
@@ -121,9 +136,19 @@ $('#syncBtn').addEventListener('click', async () => {
 
 $('#autoSwitch').addEventListener('click', async () => {
   const next = !(cfg.autoSync === true);
+  if (next && cfg.scopeMode === 'whitelist' && !collectWhitelist().length) {
+    showResult('请先勾选自动同步要覆盖的网站（白名单为空不会自动同步任何 Cookie），或切到「全部网站」后再开启。', true);
+    applyConfigToUi();
+    return;
+  }
+  if (next && !cfg.consentGiven && typeof confirm === 'function') {
+    const ok = confirm('开启后，插件将按当前「范围模式」（' + (cfg.scopeMode === 'whitelist' ? '指定网站白名单' : '全部网站') + '）在后台定时/随登录变化同步到本机网关。\n\n确认开启自动后台同步吗？');
+    if (!ok) { applyConfigToUi(); return; }
+  }
   cfg.autoSync = next;
+  if (next) cfg.consentGiven = true;
   applyConfigToUi();
-  await sendMsg({ type: 'SAVE_SETTINGS', patch: { autoSync: next } });
+  await sendMsg({ type: 'SAVE_SETTINGS', patch: { autoSync: next, ...(next ? { consentGiven: true } : {}) } });
 });
 
 $('#intervalSel').addEventListener('change', async () => {

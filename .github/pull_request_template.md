@@ -11,7 +11,7 @@
 
 ## 测试结果
 
-- [ ] `npm test`（单元测试 15 项）通过
+- [ ] `npm test`（单元测试 20 项）通过
 - [ ] `npm run test:integration`（集成测试 7 项）通过
 - [ ] `npm run test:extension`（真插件 E2E 8 项）通过（涉及 `extension/` 必填）
 - [ ] 手工验证说明（如不适用请写原因）：

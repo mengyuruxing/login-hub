@@ -482,11 +482,11 @@
       <div class="settings-group">
         <div class="settings-group-title">兼容性与自定义（不写死 · 灵活配置）</div>
         <div class="setting-row">
-          <div><div class="setting-label">插件自动配对策略</div><div class="setting-desc">所有合法扩展来源：商店版或自己打包的插件也能自动配对（网页无法伪造扩展 Origin）；也可收紧为仅固定 ID 或仅白名单</div></div>
+          <div><div class="setting-label">插件自动配对与推送策略</div><div class="setting-desc">默认「仅内置固定 ID」最安全（只认可本插件公钥 ID 的配对与 Cookie 推送）；若使用商店版/自打包不同 ID 的插件，请切「仅白名单内扩展 ID」并填入扩展 ID</div></div>
           <select class="select" data-change="autoPairPolicy">
-            <option value="any-extension" ${s.autoPairPolicy === 'any-extension' ? 'selected' : ''}>允许所有扩展来源（推荐）</option>
-            <option value="fixed-only" ${s.autoPairPolicy === 'fixed-only' ? 'selected' : ''}>仅内置固定 ID</option>
-            <option value="allowlist" ${s.autoPairPolicy === 'allowlist' ? 'selected' : ''}>仅白名单内扩展 ID</option>
+            <option value="fixed-only" ${s.autoPairPolicy === 'fixed-only' ? 'selected' : ''}>仅内置固定 ID（推荐·默认）</option>
+            <option value="allowlist" ${s.autoPairPolicy === 'allowlist' ? 'selected' : ''}>仅白名单内扩展 ID（商店版/多扩展）</option>
+            <option value="any-extension" ${s.autoPairPolicy === 'any-extension' ? 'selected' : ''}>允许所有扩展来源（不推荐）</option>
           </select>
         </div>
         <div class="setting-row">
@@ -599,8 +599,8 @@
       const opts = chromiums.map(b => `<option value="${esc(b.id)}" ${b.id === 'chrome' ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
       body = `
         <div class="plugin-hero">
-          <div style="font-weight:700;font-size:1.02rem">插件后台同步：装好一次，以后自动配对</div>
-          <div style="font-size:0.84rem;color:var(--text-2);margin-top:6px;line-height:1.6">适合 Edge、Chrome 等带防拷贝加密的浏览器。插件只在本机回环通信、加密传输给网关，装好一次后即使正常重启浏览器也会自动连回网关，不需要任何额外快捷方式。</div>
+          <div style="font-weight:700;font-size:1.02rem">插件后台同步：自动配对令牌，首次同步由你确认</div>
+          <div style="font-size:0.84rem;color:var(--text-2);margin-top:6px;line-height:1.6">适合 Edge、Chrome 等带防拷贝加密的浏览器。插件只在本机回环通信。加载后会自动换取配对令牌（不自动上传 Cookie）；默认「指定网站」白名单模式，首次同步请在插件弹窗勾选网站后点「立即同步到网关」。</div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px">
             <select class="select" id="oneClickBrowserSel" style="min-width:230px">${opts || '<option value="edge">Microsoft Edge</option>'}</select>
             <button class="btn primary" style="padding:10px 20px;font-size:0.95rem" data-action="ext-oneclick-go">一键安装插件并导入</button>
@@ -705,7 +705,7 @@
       <div class="callout warn">点确认后网关会自动完成大部分步骤，<strong>不会在你桌面新建任何快捷方式</strong>：<br>
         1. 短暂关闭并重新打开 <strong>${esc(b.name)}</strong>（原标签页自动恢复），自动开启「开发人员模式」并打开扩展管理页。<br>
         2. 插件路径自动放入剪贴板。你在扩展页点一下<strong>「加载解压缩的扩展程序」</strong>→ 按 <strong>Ctrl+V</strong> → 回车。<br>
-        3. 之后就永久装在该浏览器里了：正常重启浏览器也不会掉，插件<strong>自动配对、自动同步</strong>进保险库。</div>
+        3. 装好后永久留在该浏览器里，插件会<strong>自动配对令牌</strong>；首次同步需你点扩展图标勾选网站后点「立即同步到网关」（默认白名单，不自动全量上传）。</div>
       <label class="check-line"><input type="checkbox" id="oneClickAgree"><span>我已保存浏览器里正在编辑的内容，同意重启一次 ${esc(b.name)} 完成准备</span></label>
     `;
     openModal({
@@ -749,16 +749,19 @@
         const pingHappened = (st.extension?.lastPingAt || 0) >= startedAt - 3000;
 
         if (setupDone && method === 'developer-mode-guided') {
-          if ($('#ocHintText')) $('#ocHintText').innerHTML = `已完成自动开启开发者模式和打开扩展页。<strong>插件路径已放入剪贴板</strong>：请在扩展页点「加载解压缩的扩展程序」→ 按 Ctrl+V → 回车。<br>嫌麻烦也可以直接点下方「交给 AI 装」复制提示词发给你电脑里的 AI。<br>之后配对和同步全自动，网关正在实时监听…`;
+          if ($('#ocHintText')) $('#ocHintText').innerHTML = `已完成自动开启开发者模式和打开扩展页。<strong>插件路径已放入剪贴板</strong>：请在扩展页点「加载解压缩的扩展程序」→ 按 Ctrl+V → 回车。<br>嫌麻烦也可以直接点下方「交给 AI 装」复制提示词发给你电脑里的 AI。<br>装好后插件自动配对令牌；首次同步请点扩展图标，勾选白名单网站后点「立即同步到网关」（未经确认不推送 Cookie）。`;
           if ($('#modalFoot') && !document.getElementById('ocPromptBtn')) {
             $('#modalFoot').innerHTML = `<button class="btn" data-action="close-modal">后台继续（关闭提示）</button><button class="btn primary" id="ocPromptBtn" data-action="ai-prompt" data-kind="install-extension" data-browser-id="${esc(b.id)}">交给 AI 装（复制提示词）</button>`;
           }
         }
         if (setupDone && method === 'launch-flag' && !syncHappened) {
           const elapsed = Date.now() - startedAt;
-          if ($('#ocStatusText')) $('#ocStatusText').textContent = pingHappened ? '插件已连上，正在同步 Cookie…' : `浏览器已重启挂接，正在等待插件自动配对（已等待 ${Math.round(elapsed / 1000)} 秒）…`;
+          if ($('#ocStatusText')) $('#ocStatusText').textContent = pingHappened ? '插件已自动配对令牌，等待你确认首次同步…' : `浏览器已重启挂接，正在等待插件自动配对（已等待 ${Math.round(elapsed / 1000)} 秒）…`;
           if ($('#ocProgBar')) $('#ocProgBar').style.width = pingHappened ? '85%' : '55%';
-          if (elapsed > 38000) {
+          if ($('#ocHintText')) $('#ocHintText').textContent = pingHappened
+            ? '插件已连上网关且不会自动上传 Cookie。请点浏览器右上角「登录态网关」插件图标 → 勾选要同步的网站（默认白名单）→ 点「立即同步到网关」；本页会自动检测入库结果。'
+            : '';
+          if (elapsed > 38000 && !pingHappened) {
             clearInterval(pollTimer);
             openModal({
               title: '暂未检测到插件回连',
@@ -776,8 +779,8 @@
           const recent = st.extension.recentSyncs[0];
           const siteBadges = st.sites.slice(0, 30).map(s => `<span class="chip">${esc(s.label)}（${s.cookieCount}）</span>`).join(' ');
           openModal({
-            title: '一键完成：插件已装好并自动导入！',
-            sub: `自动配对成功，本次同步 ${recent.cookieCount} 个 Cookie；当前仓库共 ${st.sites.length} 个网站分组。`,
+            title: '完成：插件已装好并同步入库！',
+            sub: `配对成功，本次同步 ${recent.cookieCount} 个 Cookie；当前仓库共 ${st.sites.length} 个网站分组。`,
             wide: true,
             bodyHtml: `<div style="margin-bottom:10px;color:var(--text-2);font-size:0.85rem">已自动识别以下网站：</div><div class="chip-row">${siteBadges || '<span class="chip muted">本次未新增网站</span>'}</div>`,
             footHtml: `<button class="btn" data-action="close-modal">继续留在本页</button><button class="btn primary" id="goMatrixBtn">去给 AI 拨开关</button>`,
