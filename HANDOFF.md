@@ -26,13 +26,13 @@
 | `src/server/lib/discovery.js` | 扫描 `%APPDATA%`、MSIX 与 `extraScanRoots` 的内置浏览器分区，匹配真实 exe 图标；新目标默认零授权 |
 | `src/server/lib/browserImport.js` | 12 类内置浏览器 + 自定义浏览器；ABE 检测、只读直读、`prepareAllDirect` 批量直读 |
 | `src/server/lib/browserSetup.js` | 插件安装辅助：默认 `developer-mode`（开开发者模式、复制插件路径、打开扩展页），**不创建桌面浏览器快捷方式** |
-| `src/server/lib/autoPairPolicy.js` | 自动配对三档策略 `any-extension`（默认）/`fixed-only`/`allowlist`；`http(s)` 网页来源永远拒绝 |
+| `src/server/lib/autoPairPolicy.js` | 自动配对与桥接推送来源策略：`fixed-only`（默认）/`allowlist`/`any-extension`（显式选才生效）；`http(s)` 网页来源永远拒绝，push/ping 同样校验来源，预检只回显允许来源 |
 | `src/server/lib/aiPrompt.js` + `/api/ai-prompt` | 为手动步骤（扩展加载、启动器不转发参数）生成给 AI 的提示词，不含令牌密钥，需 UI 令牌鉴权 |
 | `src/server/lib/uiWindow.js` + `scripts/open-ui.ps1` | 网关界面窗口守护（`--app=` 模式、按最新令牌重开、单实例） |
 | `extension/` | 零构建 MV3 插件：`chrome.cookies` 后台同步、自动配对、端口探测、并发同步合并、CSP 出站锁死回环；`manifest.key` 固定本地 ID |
 | `src/ui/` | 原生 HTML/CSS/JS 界面（Magpie 骨架 + 苹果风）：折叠 AI 行、一键开/关、多选批量、统一「导入登录态」三标签页、设置项 |
 | `scripts/` | `deploy.ps1`、`open-ui.ps1`、`make-icon.js`、`package-extension.js`、`integration-test.js`、`extension-e2e.js` |
-| `tests/unit.test.js` | 18 条单元测试（v10 加解密、站点归并、跟踪过滤、procGuard、aiPrompt、自动配对策略等） |
+| `tests/unit.test.js` | 20 条单元测试（v10 加解密、站点归并、跟踪过滤、procGuard、aiPrompt、自动配对策略等） |
 | `ci/github-actions.yml` | CI 模板（windows-latest + Node 24 单元与集成测试）；因 OAuth 令牌缺 `workflow` scope 暂存 `ci/`，在 GitHub 网页复制到 `.github/workflows/ci.yml` 即可启用 |
 | `assets/demo.gif` | README 演示 GIF（960px / 12fps / 9.5 秒） |
 
@@ -50,7 +50,7 @@
 
 ```powershell
 # 改代码后先跑全量测试（默认需要 Windows + Node >= 22.14，推荐 24）
-npm test                     # 18 条单元测试
+npm test                     # 20 条单元测试
 npm run test:integration     # 7 条集成测试（自带合成 Chromium SQLite 沙盒，不依赖本机预装软件）
 npm run test:extension       # 8 条真插件 E2E（隔离临时 Edge、隔离端口，不碰生产环境）
 
@@ -63,7 +63,7 @@ npm run package:ext
 
 - **检查社区提交**：GitHub API 查看 `issues?state=all`、`pulls?state=all`、`notifications`；本机若 TLS 被拦截，Node 24 可加 `--use-system-ca`。
 - **发布新版本**：更新 `package.json` 版本号与 `CHANGELOG.md` → 三套测试 → `npm run package:ext` → `git add` 指定文件并确认不含 `data/`、`output/` → commit → `git tag vX.Y.Z` → push `main` 与 tag → GitHub Release 上传新版插件 ZIP 等资产。
-- **上架官方扩展商店（可选）**：用 `output/release/` 的 Chromium ZIP 提 Edge Add-ons / Chrome Web Store，Firefox ZIP 提 AMO。注意 `cookies` + `<all_urls>` 审核较严，可能需把 `host_permissions` 收窄到常用网站白名单并在 README 说明；商店版扩展 ID 不同，默认 `any-extension` 自动配对策略仍兼容，也可在设置收紧为 `fixed-only`/白名单。
+- **上架官方扩展商店（可选）**：用 `output/release/` 的 Chromium ZIP 提 Edge Add-ons / Chrome Web Store，Firefox ZIP 提 AMO。注意 `cookies` + `<all_urls>` 审核较严，可能需把 `host_permissions` 收窄到常用网站白名单并在 README 说明；商店版扩展 ID 不同，需在设置中把扩展 ID 加入 `allowlist`（`fixed-only` 为默认策略，不在其中）。
 
 ## 5. 已知限制与 Backlog
 
@@ -87,7 +87,7 @@ npm run package:ext
 ## 7. 交接检查清单
 
 - [x] 代码开源并推送 `mengyuruxing/login-hub`（`main`）
-- [x] 单元 / 集成 / 插件 E2E 全部通过（18 / 7 / 8）
+- [x] 单元 / 集成 / 插件 E2E 全部通过（20 / 7 / 8）
 - [x] GitHub Release `v1.0.0`（Chromium ZIP、Firefox ZIP、演示 GIF、30 秒短片、主片）
 - [x] B 站演示视频已发布：<https://www.bilibili.com/video/BV1MXSYzSE7L/>
 - [x] 维护交接说明（本文件）；本机部署与私人发布账号等记录由维护者保存在本地私有文件

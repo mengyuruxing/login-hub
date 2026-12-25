@@ -95,8 +95,8 @@ test("fixed extension ID from manifest key is deterministic", () => {
   assert.ok(id && id.length === 32 && /^[a-p]+$/.test(id));
 });
 
-test("auto-pair policy: flexible by default, strict optional, web origins always blocked", () => {
-  const { isAutoPairOriginAllowed } = require("../src/server/lib/autoPairPolicy");
+test("auto-pair policy: fixed-only by default, explicit opt-in for loose modes, web origins always blocked", () => {
+  const { isAutoPairOriginAllowed, isBridgeOriginAllowed } = require("../src/server/lib/autoPairPolicy");
   const fixedId = "baghapahpcmigfjebbhimncecidhhlnn";
   const otherExt = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
   for (const policy of ["any-extension", "fixed-only", "allowlist"]) {
@@ -104,10 +104,150 @@ test("auto-pair policy: flexible by default, strict optional, web origins always
     assert.equal(isAutoPairOriginAllowed("http://127.0.0.1:8080", { autoPairPolicy: policy }, fixedId), false);
     assert.equal(isAutoPairOriginAllowed("chrome-extension://baghapahpcmigfjebbhimncecidhhlnn/extra", { autoPairPolicy: policy }, fixedId), false);
   }
+  // Default when settings omit policy must be fixed-only
+  assert.equal(isAutoPairOriginAllowed(otherExt, {}, fixedId), false);
+  assert.equal(isAutoPairOriginAllowed("chrome-extension://" + fixedId, {}, fixedId), true);
   assert.equal(isAutoPairOriginAllowed(otherExt, { autoPairPolicy: "any-extension" }, fixedId), true);
   assert.equal(isAutoPairOriginAllowed("moz-extension://moz-123-id", { autoPairPolicy: "any-extension" }, fixedId), true);
   assert.equal(isAutoPairOriginAllowed(otherExt, { autoPairPolicy: "fixed-only" }, fixedId), false);
   assert.equal(isAutoPairOriginAllowed(otherExt, { autoPairPolicy: "allowlist", allowedExtensionIds: ["abcdefghijklmnopabcdefghijklmnop"] }, fixedId), true);
+
+  // Push/ping origin check: arbitrary chrome-extension:// is NOT enough even with valid token
+  const fixedOrigin = "chrome-extension://" + fixedId;
+  assert.equal(isBridgeOriginAllowed(otherExt, {}, fixedId, 18765, { allowEmptyOrigin: true }), false);
+  assert.equal(isBridgeOriginAllowed(otherExt, { autoPairPolicy: "fixed-only" }, fixedId, 18765, { allowEmptyOrigin: true }), false);
+  assert.equal(isBridgeOriginAllowed(fixedOrigin, {}, fixedId, 18765, { allowEmptyOrigin: true }), true);
+  assert.equal(isBridgeOriginAllowed("https://evil.com", { autoPairPolicy: "any-extension" }, fixedId, 18765, { allowEmptyOrigin: true }), false);
+  assert.equal(isBridgeOriginAllowed("http://127.0.0.1.evil.com:18765", {}, fixedId, 18765, { allowEmptyOrigin: true }), false);
+  assert.equal(isBridgeOriginAllowed("http://127.0.0.1:9999", {}, fixedId, 18765), false);
+  assert.equal(isBridgeOriginAllowed("http://127.0.0.1:18765", {}, fixedId, 18765), true);
+  // Empty origin only allowed for non-browser local tools on real requests, never preflight
+  assert.equal(isBridgeOriginAllowed("", {}, fixedId, 18765, { allowEmptyOrigin: true }), true);
+  assert.equal(isBridgeOriginAllowed("", {}, fixedId, 18765, { allowEmptyOrigin: false }), false);
+});
+
+test("stateStore defaults to fixed-only and migrates legacy non-explicit any-extension once", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { StateStore } = require("../src/server/lib/stateStore");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lh-state-unit-"));
+  try {
+    const s1 = new StateStore(tmp).load();
+    assert.equal(s1.data.settings.autoPairPolicy, "fixed-only");
+    // Legacy persisted default (without explicit user flag) migrates to fixed-only
+    fs.writeFileSync(path.join(tmp, "state.json"), JSON.stringify({ settings: { autoPairPolicy: "any-extension" } }), "utf8");
+    const s2 = new StateStore(tmp).load();
+    assert.equal(s2.data.settings.autoPairPolicy, "fixed-only");
+    // Explicit user choice of any-extension via updateSettings is respected and marked explicit
+    s2.updateSettings({ autoPairPolicy: "any-extension" });
+    await s2.saveConfig();
+    const s3 = new StateStore(tmp).load();
+    assert.equal(s3.data.settings.autoPairPolicy, "any-extension");
+    assert.equal(s3.data.settings.autoPairPolicyExplicit, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("extension background defaults to whitelist and never auto-pushes cookies before consent", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const LHShared = require("../extension/shared.js");
+  const store = {};
+  const timers = new Map();
+  let timerSeq = 1;
+  let pushCalls = 0;
+  let autoPairCalls = 0;
+  const listeners = {};
+
+  const chromeMock = {
+    storage: {
+      local: {
+        get(defaults, cb) {
+          const out = {};
+          for (const k of Object.keys(defaults)) out[k] = store[k] !== undefined ? store[k] : defaults[k];
+          setImmediate(() => cb(out));
+        },
+        set(patch, cb) {
+          Object.assign(store, patch);
+          if (cb) setImmediate(cb);
+        },
+      },
+    },
+    alarms: { clear(_n, cb) { if (cb) cb(); }, create() {}, onAlarm: { addListener(fn) { listeners.alarm = fn; } } },
+    runtime: {
+      lastError: null,
+      onInstalled: { addListener(fn) { (listeners.installed ||= []).push(fn); } },
+      onStartup: { addListener(fn) { (listeners.startup ||= []).push(fn); } },
+      onMessage: { addListener(fn) { listeners.message = fn; } },
+    },
+    cookies: {
+      onChanged: { addListener() {} },
+      getAll(_q, cb) {
+        cb([
+          { domain: ".bilibili.com", name: "sess", value: "v1" },
+          { domain: ".bank.example", name: "auth", value: "v2" },
+        ]);
+      },
+    },
+  };
+
+  const fakeFetch = async (url) => {
+    if (String(url).endsWith("/api/ext/auto-pair")) {
+      autoPairCalls++;
+      return { ok: true, json: async () => ({ ok: true, bridgeUrl: "http://127.0.0.1:18765", pairToken: "t".repeat(48) }) };
+    }
+    if (String(url).endsWith("/api/ext/push")) {
+      pushCalls++;
+      return { ok: true, json: async () => ({ ok: true, siteCount: 1, message: "ok" }) };
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+
+  const sandbox = {
+    chrome: chromeMock,
+    LHShared,
+    fetch: fakeFetch,
+    AbortController,
+    setTimeout: (fn) => { const id = timerSeq++; timers.set(id, fn); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    setImmediate,
+    console,
+  };
+  const code = fs.readFileSync(path.join(__dirname, "..", "extension", "background.js"), "utf8");
+  vm.runInNewContext(code, sandbox);
+
+  const flushTimers = async () => {
+    for (const [id, fn] of [...timers]) { timers.delete(id); fn(); }
+    await new Promise(r => setTimeout(r, 50));
+  };
+  const send = (msg) => new Promise(resolve => listeners.message(msg, {}, resolve));
+
+  await flushTimers(); // startup auto-pair timer (800ms)
+  assert.ok(autoPairCalls >= 1, "should auto-pair token");
+  assert.ok(store.pairToken, "pair token saved");
+  assert.equal(pushCalls, 0, "no cookie push without user consent");
+
+  // Opening popup triggers GET_CONFIG, still zero push
+  const cfgRes = await send({ type: "GET_CONFIG" });
+  assert.equal(cfgRes.ok, true);
+  assert.equal(cfgRes.config.scopeMode, "whitelist", "scopeMode default is whitelist");
+  assert.equal(pushCalls, 0, "GET_CONFIG does not push cookies");
+
+  // Manual sync with empty whitelist fails safely without pushing anything
+  const emptyRes = await send({ type: "SYNC_NOW" });
+  assert.equal(emptyRes.ok, false);
+  assert.equal(pushCalls, 0, "empty whitelist never pushes");
+
+  // User selects a domain and confirms sync -> only that domain pushed
+  await send({ type: "SAVE_SETTINGS", patch: { whitelist: ["bilibili.com"] } });
+  const okRes = await send({ type: "SYNC_NOW" });
+  assert.equal(okRes.ok, true);
+  assert.equal(pushCalls, 1);
+  assert.equal(okRes.cookieCount, 1, "only whitelisted cookie pushed");
+  assert.equal(store.consentGiven, true);
 });
 
 test("extension bridgePortCandidates includes stored port plus fallback range deduped", () => {

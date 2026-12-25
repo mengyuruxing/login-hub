@@ -8,7 +8,8 @@ const DEFAULT_SETTINGS = {
   autoScanMinutes: 5,
   autoApplyWhenClosed: true,
   bridgePort: 18765,
-  autoPairPolicy: 'any-extension',
+  autoPairPolicy: 'fixed-only',
+  autoPairPolicyExplicit: false,
   allowedExtensionIds: [],
   extraScanRoots: [],
 };
@@ -33,10 +34,17 @@ class StateStore {
 
   load() {
     const loaded = readJson(this.file, {});
+    const settings = { ...DEFAULT_SETTINGS, ...(loaded.settings || {}) };
+    // 安全默认值一次性迁移：旧版本把 any-extension 当作默认写入配置；
+    // 未由用户在设置中显式选择过的（无 autoPairPolicyExplicit），收紧为 fixed-only。
+    if (settings.autoPairPolicy === 'any-extension' && !loaded.settings?.autoPairPolicyExplicit) {
+      settings.autoPairPolicy = 'fixed-only';
+      settings.autoPairPolicyExplicit = false;
+    }
     this.data = {
       ...this.data,
       ...loaded,
-      settings: { ...DEFAULT_SETTINGS, ...(loaded.settings || {}) },
+      settings,
       targets: loaded.targets || {},
       customTargets: loaded.customTargets || [],
       customBrowsers: loaded.customBrowsers || [],
@@ -124,9 +132,12 @@ class StateStore {
     if (partial.autoScanMinutes !== undefined) s.autoScanMinutes = Math.max(0, Number(partial.autoScanMinutes) || 0);
     if (partial.autoApplyWhenClosed !== undefined) s.autoApplyWhenClosed = Boolean(partial.autoApplyWhenClosed);
     if (partial.bridgePort !== undefined) s.bridgePort = Number(partial.bridgePort) || s.bridgePort;
-    if (partial.autoPairPolicy !== undefined && ['any-extension', 'fixed-only', 'allowlist'].includes(partial.autoPairPolicy)) s.autoPairPolicy = partial.autoPairPolicy;
+    if (partial.autoPairPolicy !== undefined && ['any-extension', 'fixed-only', 'allowlist'].includes(partial.autoPairPolicy)) {
+      s.autoPairPolicy = partial.autoPairPolicy;
+      s.autoPairPolicyExplicit = true;
+    }
     if (Array.isArray(partial.allowedExtensionIds)) {
-      s.allowedExtensionIds = partial.allowedExtensionIds.map(x => String(x).replace(/^chrome-extension:\/\//i, '').replace(/\/.*$/, '').toLowerCase().trim()).filter(x => /^[a-z0-9_-]{1,64}$/.test(x));
+      s.allowedExtensionIds = partial.allowedExtensionIds.map(x => String(x).replace(/^(chrome|moz)-extension:\/\//i, '').replace(/\/.*$/, '').toLowerCase().trim()).filter(x => /^[a-z0-9_-]{1,64}$/.test(x));
     }
     if (Array.isArray(partial.extraScanRoots)) {
       s.extraScanRoots = partial.extraScanRoots.map(x => String(x).trim()).filter(Boolean).slice(0, 20);

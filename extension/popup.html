@@ -38,11 +38,11 @@
 
     <section class="card">
       <div class="seg">
-        <button id="segAll" class="active">全部网站</button>
-        <button id="segWhite">指定网站</button>
+        <button id="segAll">全部网站</button>
+        <button id="segWhite" class="active">指定网站</button>
       </div>
-      <div id="whiteBox" class="white-box hidden">
-        <div class="white-tip">只同步勾选网站的登录状态，其他网站一概不碰：</div>
+      <div id="whiteBox" class="white-box">
+        <div class="white-tip">默认白名单模式：只同步勾选网站的登录状态，其他网站一概不碰。首次同步须你亲自点击下方按钮确认，插件不会安装后自动全量上传：</div>
         <div class="checks" id="siteChecks"></div>
         <input type="text" id="customDomains" class="text-input" placeholder="补充域名，用逗号分隔，如 example.com">
       </div>
@@ -55,7 +55,7 @@
       <div class="row">
         <div>
           <div class="card-title">自动后台同步</div>
-          <div class="desc">登录态变化时自动更新网关保险库（无需重新配对）</div>
+          <div class="desc">首次开启需弹窗确认，且只按当前「范围模式」同步到网关保险库</div>
         </div>
         <button class="switch" id="autoSwitch" role="switch" aria-checked="false"><span class="knob"></span></button>
       </div>

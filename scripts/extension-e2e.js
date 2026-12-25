@@ -114,7 +114,9 @@ async function evalInClient(client, expression) {
       if (st.pill === '已配对') { paired = true; break; }
       if (st.err && st.res) { console.log('Pair error shown in popup:', st.res); break; }
     }
-    record('零粘贴自动配对（隔离临时网关，凭浏览器原生 Origin 自动换到令牌）', paired);
+    const scopeCheck = await evalInClient(wc, `chrome.storage.local.get(['scopeMode', 'autoSync']).then(x => x)`);
+    const stPre = await (await fetch(`http://127.0.0.1:${realHubPort}/api/state`, { headers: { 'X-Hub-Token': hubRt.token } })).json();
+    record('零粘贴自动配对令牌（默认白名单且安装后未自动推送 Cookie）', paired && scopeCheck.scopeMode === 'whitelist' && scopeCheck.autoSync === false && (stPre.extension?.recentSyncs?.length || 0) === 0, { paired, scopeCheck, recentSyncs: stPre.extension?.recentSyncs?.length || 0 });
 
     // Seed cookies through official chrome.cookies API in the temporary browser
     const cookieSet = await evalInClient(wc, `Promise.all([
@@ -123,21 +125,32 @@ async function evalInClient(client, expression) {
     ]).then(x => x.filter(Boolean).length)`);
     record('扩展调用官方 chrome.cookies.set 写入测试 Cookie', cookieSet === 2, { count: cookieSet });
 
-    // Click real sync button in popup
+    // 1) Empty whitelist sync click must be blocked locally and push nothing
+    await evalInClient(pc, `document.querySelector('#syncBtn').click()`);
+    await sleep(800);
+    const emptyBlockText = await evalInClient(pc, `document.querySelector('#resultBox').textContent`);
+    const stEmpty = await (await fetch(`http://127.0.0.1:${realHubPort}/api/state`, { headers: { 'X-Hub-Token': hubRt.token } })).json();
+    // 2) Other extension origin with the REAL token must be rejected on push and preflight must not echo CORS
+    const otherExtPush = await fetch(`http://127.0.0.1:${realHubPort}/api/ext/push`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ext-Token': extToken, Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }, body: JSON.stringify({ cookies: [{ domain: '.bilibili.com', name: 'forged', value: 'x' }] }) });
+    const otherPre = await fetch(`http://127.0.0.1:${realHubPort}/api/ext/push`, { method: 'OPTIONS', headers: { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } });
+
+    // 3) Check only bilibili.com in whitelist and click real sync button in popup
+    await evalInClient(pc, `(() => { const cb = document.querySelector('#siteChecks input[data-domain="bilibili.com"]'); cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(300);
     await evalInClient(pc, `document.querySelector('#syncBtn').click()`);
     let syncText = '', syncErr = false;
     for (let i = 0; i < 25; i++) {
       await sleep(400);
       const r = await evalInClient(pc, `({ txt: document.querySelector('#resultBox').textContent, err: document.querySelector('#resultBox').classList.contains('err'), hidden: document.querySelector('#resultBox').classList.contains('hidden') })`);
-      if (!r.hidden && r.txt) { syncText = r.txt; syncErr = r.err; break; }
+      if (!r.hidden && r.txt && !r.txt.includes('白名单为空')) { syncText = r.txt; syncErr = r.err; break; }
     }
-    record('在 popup 点击「立即同步到网关」按钮完成推送', !syncErr && syncText.includes('已同步'), { syncText });
+    record('空白名单拦截推送 + 持真令牌非固定扩展被拒，勾选白名单后手动确认推送', emptyBlockText.includes('白名单为空') && (stEmpty.extension?.recentSyncs?.length || 0) === 0 && otherExtPush.status === 401 && otherPre.status === 403 && !otherPre.headers.get('access-control-allow-origin') && !syncErr && syncText.includes('已同步'), { emptyBlockText, recentBeforeManual: stEmpty.extension?.recentSyncs?.length || 0, otherExtPush: otherExtPush.status, otherPre: otherPre.status, syncText });
 
     const st = await (await fetch(`http://127.0.0.1:${realHubPort}/api/state`, { headers: { 'X-Hub-Token': hubRt.token } })).json();
     const bili = st.sites.find(s => s.label.includes('B站'));
     const mail = st.sites.find(s => s.domain === 'mail.qq.com' || s.label.includes('QQ邮箱'));
     const leak = JSON.stringify(st).includes('E2E_COOKIE_SECRET_XYZ') || JSON.stringify(st).includes('E2E_MAIL_SECRET_ABC');
-    record('网关自动识别插件同步的网站且无接口明文泄漏', Boolean(bili && mail) && !leak, { labels: st.sites.map(s => s.label), lastSyncReason: st.extension?.recentSyncs?.[0]?.reason });
+    record('网关仅收到白名单内网站（未勾选 QQ 邮箱未入库）且无接口明文泄漏', Boolean(bili && !mail) && !leak, { labels: st.sites.map(s => s.label), lastSyncReason: st.extension?.recentSyncs?.[0]?.reason });
 
     const vaultPath = path.join(dataDir, 'vault.dpapi');
     const vaultRaw = fs.existsSync(vaultPath) ? fs.readFileSync(vaultPath).toString('latin1') : '';
@@ -216,17 +229,62 @@ foreach ($p in $rem) { Stop-Process -Id $p.ProcessId -Force -ErrorAction Silentl
       record('后端一键测试预置 Cookie 到隔离浏览器配置', seeded, { seeded });
 
       const edgeDef = BROWSER_DEFS.find(b => b.id === 'edge');
-      const setupRes = await setupOneClick({ def: edgeDef, extensionDir: extCopy, mode: 'launch-flag', testOverride: { exe: edgeExe, userDataDir: prof2, extraArgs: ['--headless=new'] } });
-      let autoSynced = false, sitesFound = [];
-      for (let i = 0; i < 50; i++) {
-        await sleep(600);
+      const ocDebugPort = await findFreePort(20460, 20520);
+      const setupRes = await setupOneClick({ def: edgeDef, extensionDir: extCopy, mode: 'launch-flag', testOverride: { exe: edgeExe, userDataDir: prof2, extraArgs: ['--headless=new', `--remote-debugging-port=${ocDebugPort}`, '--remote-allow-origins=*'] } });
+
+      // New secure default: extension auto-pairs token ONLY, never auto-pushes cookies after setupOneClick
+      let ocWc = null, ocExtOrigin = '';
+      for (let i = 0; i < 40 && !ocWc; i++) {
+        await sleep(500);
         try {
-          const st2 = await (await fetch(`http://127.0.0.1:${rt2.port}/api/state`, { headers: { 'X-Hub-Token': rt2.token } })).json();
-          sitesFound = st2.sites.map(s => s.domain);
-          if ((st2.extension?.recentSyncs?.length || 0) > 0 && st2.sites.length > 0) { autoSynced = true; break; }
+          const list = await listTargets(ocDebugPort);
+          for (const t of list.filter(x => x.type === 'service_worker' && x.url.endsWith('/background.js'))) {
+            const client = await CdpClient.connect(t.webSocketDebuggerUrl, 2500).catch(() => null);
+            if (!client) continue;
+            const chk = await client.send('Runtime.evaluate', { expression: `typeof LHShared === 'object'`, returnByValue: true }).catch(() => null);
+            if (chk?.result?.value === true) { ocWc = client; ocExtOrigin = String(t.url).split('/').slice(0, 3).join('/'); break; }
+            client.close();
+          }
         } catch {}
       }
-      record('后端 setupOneClick 一键启动后插件自动配对并自动回传 Cookie', autoSynced && sitesFound.some(d => d.includes('example-oneclick.test')), { method: setupRes.method, sitesFound });
+      let pairedOnlyNoPush = false, pairTok = '', sitesFound = [], userConfirmedSynced = false;
+      if (ocWc) {
+        for (let i = 0; i < 20; i++) {
+          const stored = await evalInClient(ocWc, `chrome.storage.local.get(['pairToken']).then(x => x)`).catch(() => ({}));
+          if (stored.pairToken) { pairTok = stored.pairToken; break; }
+          await sleep(400);
+        }
+        await sleep(4000);
+        const stNoPush = await (await fetch(`http://127.0.0.1:${rt2.port}/api/state`, { headers: { 'X-Hub-Token': rt2.token } })).json().catch(() => ({ sites: [] }));
+        pairedOnlyNoPush = Boolean(pairTok) && (stNoPush.extension?.recentSyncs?.length || 0) === 0 && stNoPush.sites.length === 0;
+
+        // Simulate user opening popup, entering whitelist domain and clicking sync
+        if (pairedOnlyNoPush) {
+          await fetch(`http://127.0.0.1:${ocDebugPort}/json/new?${encodeURIComponent(ocExtOrigin + '/popup.html')}`, { method: 'PUT' });
+          await sleep(1500);
+          let opc = null;
+          for (let i = 0; i < 20 && !opc; i++) {
+            const list = await listTargets(ocDebugPort);
+            const pt = list.find(t => t.type === 'page' && t.url.endsWith('/popup.html'));
+            if (pt) opc = await CdpClient.connect(pt.webSocketDebuggerUrl).catch(() => null);
+            if (!opc) await sleep(300);
+          }
+          if (opc) {
+            await evalInClient(opc, `(() => { const el = document.querySelector('#customDomains'); el.value = 'example-oneclick.test'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+            await sleep(300);
+            await evalInClient(opc, `document.querySelector('#syncBtn').click()`);
+            for (let i = 0; i < 25; i++) {
+              await sleep(500);
+              const st2 = await (await fetch(`http://127.0.0.1:${rt2.port}/api/state`, { headers: { 'X-Hub-Token': rt2.token } })).json().catch(() => ({ sites: [] }));
+              sitesFound = st2.sites.map(s => s.domain);
+              if (sitesFound.some(d => d.includes('example-oneclick.test'))) { userConfirmedSynced = true; break; }
+            }
+            opc.close();
+          }
+        }
+        ocWc.close();
+      }
+      record('后端一键启动插件只自动配对令牌不自动回传，用户确认白名单后才入库', pairedOnlyNoPush && userConfirmedSynced && sitesFound.some(d => d.includes('example-oneclick.test')), { method: setupRes.method, pairedOnlyNoPush, userConfirmedSynced, sitesFound });
     } finally {
       try { process.kill(hub2.pid); } catch {}
     }

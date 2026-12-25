@@ -21,8 +21,8 @@ function buildExtensionPrompt({ browserName, extScheme, extensionDir, fixedId, b
       ? `   - 只读解析 JSON 文件「${securePrefs}」，在 extensions.settings 下确认存在 path 指向「${extensionDir}」且 state 为 1 的条目。`
       : '   - 在扩展管理页确认「登录态网关 · 同步助手」卡片存在且已启用。',
     `   - 请求 ${bridgeUrl}/api/health 确认返回 ok 且 service 为 login-hub。`,
-    '   - 等待 3~5 秒，插件会自动配对并推送 Cookie；也可在扩展详情页确认 Service Worker 处于活动状态。',
-    '5. 完成后只需回复我「已装好并同步」，我会回网关看「登录态仓库」确认网站数量增加。',
+    '   - 插件会自动向网关配对令牌（安全默认不会自动推送 Cookie）。如需完成首次同步：打开该扩展的弹窗（popup），默认是「指定网站」白名单模式，请征得用户同意后由用户勾选网站并点击「立即同步到网关」；未经用户明确确认不要自行切到「全部网站」。',
+    '5. 完成后回复「已装好并配对」；若用户已手动点击同步，可补充「已同步」，我会回网关看「登录态仓库」确认网站数量。',
     '',
     '安全红线（务必遵守）：',
     '- 不要手动编辑或注入 Preferences / Secure Preferences 的扩展列表（Chromium 有 HMAC 签名校验，乱写会导致配置失效）；一切安装都走扩展页官方 UI。',

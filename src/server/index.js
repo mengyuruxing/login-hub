@@ -9,7 +9,7 @@ const { fixedExtensionIdFromDir } = require('./lib/extensionId');
 const { setupOneClick } = require('./lib/browserSetup');
 const { ensureUiWindowOpen } = require('./lib/uiWindow');
 const { buildExtensionPrompt, buildConnectPrompt } = require('./lib/aiPrompt');
-const { isAutoPairOriginAllowed } = require('./lib/autoPairPolicy');
+const { isAutoPairOriginAllowed, isBridgeOriginAllowed } = require('./lib/autoPairPolicy');
 const cryptoMod = require('node:crypto');
 
 const uiDir = path.join(__dirname, '..', 'ui');
@@ -42,6 +42,11 @@ async function main() {
   const core = await new LoginHubCore(dataDir).init();
   const token = crypto.randomBytes(24).toString('hex');
   let server = null;
+  let cachedFixedId = undefined;
+  const getFixedExtensionId = () => {
+    if (cachedFixedId === undefined) cachedFixedId = fixedExtensionIdFromDir(core.resolveExtensionDir());
+    return cachedFixedId;
+  };
 
   server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -59,17 +64,22 @@ async function main() {
 
       // Auto-pair handshake: browser-enforced Origin header must match our fixed manifest-key extension ID
       if (url.pathname === '/api/ext/auto-pair') {
-        const origin = String(req.headers.origin || '');
+        const origin = String(req.headers.origin || '').trim();
+        const expectedId = getFixedExtensionId();
         if (req.method === 'OPTIONS') {
+          // Only echo Origin (and allow Private Network) when the origin is allowed by the current policy.
+          if (!origin || !isAutoPairOriginAllowed(origin, core.state.data.settings, expectedId)) {
+            return sendJson(403, { ok: false, error: '来源不在自动配对允许范围内，预检不放行' });
+          }
           res.writeHead(204, {
-            'Access-Control-Allow-Origin': origin || '*',
+            'Access-Control-Allow-Origin': origin,
             'Access-Control-Allow-Methods': 'POST, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type',
             'Access-Control-Allow-Private-Network': 'true',
+            'Vary': 'Origin',
           });
           return res.end();
         }
-        const expectedId = fixedExtensionIdFromDir(core.resolveExtensionDir());
         if (req.method !== 'POST' || !isAutoPairOriginAllowed(origin, core.state.data.settings, expectedId)) {
           return sendJson(401, { ok: false, error: '来源扩展身份不符合当前自动配对策略' });
         }
@@ -78,20 +88,24 @@ async function main() {
         return sendJson(200, { ok: true, bridgeUrl, pairToken: core.extToken });
       }
 
-      // Browser extension bridge endpoints (separate persistent DPAPI-stored pairing token, loopback + extension origin only)
+      // Browser extension bridge endpoints (token + policy-checked extension origin, never arbitrary chrome-extension:// with token)
       if (url.pathname === '/api/ext/ping' || url.pathname === '/api/ext/push') {
-        const origin = String(req.headers.origin || '');
-        const originOk = !origin || origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://') || origin.startsWith('http://127.0.0.1') || origin.startsWith('http://localhost');
+        const origin = String(req.headers.origin || '').trim();
+        const port = server.address().port;
         if (req.method === 'OPTIONS') {
+          if (!isBridgeOriginAllowed(origin, core.state.data.settings, getFixedExtensionId(), port, { allowEmptyOrigin: false })) {
+            return sendJson(403, { ok: false, error: '来源不在桥接允许范围内，预检不放行' });
+          }
           res.writeHead(204, {
-            'Access-Control-Allow-Origin': origin || '*',
+            'Access-Control-Allow-Origin': origin,
             'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type, X-Ext-Token',
             'Access-Control-Allow-Private-Network': 'true',
-            'Access-Control-Max-Age': '86400',
+            'Vary': 'Origin',
           });
           return res.end();
         }
+        const originOk = isBridgeOriginAllowed(origin, core.state.data.settings, getFixedExtensionId(), port, { allowEmptyOrigin: true });
         const given = Buffer.from(String(req.headers['x-ext-token'] || ''), 'utf8');
         const expected = Buffer.from(String(core.extToken || ''), 'utf8');
         const tokenOk = given.length === expected.length && given.length > 0 && crypto.timingSafeEqual(given, expected);
