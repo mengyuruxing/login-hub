@@ -387,6 +387,57 @@ test("process selection recovers elevated/blank-metadata main process by childre
   assert.deepEqual(onlyMain.map(p => p.ProcessId), [500]);
 });
 
+test("runtime refresh awaits in-flight probe and keeps last known status", async () => {
+  const { LoginHubCore } = require('../src/server/core');
+  const processCtl = require('../src/server/lib/processCtl');
+  const core = Object.create(LoginHubCore.prototype);
+  core.runtimeCache = new Map([['t1', { mode: 'running_uncontrolled', label: '运行中（未接入实时控制）', running: true, online: false }]]);
+  core.runtimeCacheAt = Date.now() - 7000;
+  core.runtimeRefreshing = null;
+  core.state = { visibleTargets: () => [{ id: 't1' }] };
+  core.adapter = { runtime: async () => ({ mode: 'closed', label: '', running: false, online: false }) };
+  const original = processCtl.listProcesses;
+  let release;
+  processCtl.listProcesses = () => new Promise(resolve => { release = resolve; });
+  try {
+    // 缓存过期但仍有最近一次成功探测结果时，不应回退为“未知/未运行”
+    assert.equal(core.targetRuntime({ id: 't1' }).mode, 'running_uncontrolled');
+    const first = core.refreshRuntimes(false);
+    let secondDone = false;
+    const second = core.refreshRuntimes(false).then(v => { secondDone = true; return v; });
+    await new Promise(r => setImmediate(r));
+    assert.equal(secondDone, false);
+    release([]);
+    const [, secondResult] = await Promise.all([first, second]);
+    assert.equal(secondDone, true);
+    assert.equal(secondResult.get('t1').mode, 'closed');
+    assert.equal(core.targetRuntime({ id: 't1' }).mode, 'closed');
+  } finally {
+    processCtl.listProcesses = original;
+  }
+});
+
+test("pending queue is restored from persisted cell status after gateway restart", () => {
+  const { LoginHubCore } = require('../src/server/core');
+  const core = Object.create(LoginHubCore.prototype);
+  core.pending = new Map();
+  core.vault = { getInternal: id => (id.startsWith('s') ? { id } : null) };
+  core.state = {
+    data: {
+      targets: { t1: { id: 't1', ignored: false }, ti: { id: 'ti', ignored: true } },
+      cellStatus: {
+        's1|t1': { state: 'pending' },
+        's2|t1': { state: 'ok' },
+        's3|t1': { state: 'pending_off' },
+        's4|ti': { state: 'pending' },
+        'missing|t1': { state: 'pending' },
+      },
+    },
+  };
+  core.restorePendingFromState();
+  assert.deepEqual([...core.pending.keys()].sort(), ['s1|t1', 's3|t1']);
+});
+
 test("same brand aliases merge into one site group (bilibili.cn / steam / x-twitter)", () => {
   const { siteInfoForHost, groupCookies } = require('../src/server/lib/siteCatalog');
   assert.equal(siteInfoForHost('bilibili.cn').groupKey, siteInfoForHost('bilibili.com').groupKey);
