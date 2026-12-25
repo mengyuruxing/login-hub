@@ -272,7 +272,7 @@
       const totalCount = d.sites.length;
       const someOn = onCount > 0;
       const expanded = S.expandedTargets.has(t.id) || Boolean(q);
-      const modeText = t.online ? '实时已连接' : t.mode === 'closed' ? '离线可用' : t.mode === 'running_uncontrolled' ? '运行中未接入' : '未运行';
+      const modeText = t.online ? '实时已连接' : t.mode === 'closed' ? '离线可用' : t.mode === 'running_uncontrolled' ? (t.offlineOnly ? '浏览器运行中' : '运行中未接入') : '未运行';
       const sel = S.rowSelections[t.id] || (S.rowSelections[t.id] = {});
 
       const pendingItems = d.sites.filter(s => {
@@ -325,7 +325,7 @@
             </div>
             <div class="agent-meta">
               <span>已开启 ${onCount} / ${totalCount} 个网站</span>
-              ${!t.online && t.mode === 'running_uncontrolled' ? `<button class="btn small ghost" style="padding:0 4px;font-size:0.75rem" data-action="connect-target" data-id="${esc(t.id)}">点此接入实时控制</button>` : ''}
+              ${!t.online && t.mode === 'running_uncontrolled' && !t.offlineOnly ? `<button class="btn small ghost" style="padding:0 4px;font-size:0.75rem" data-action="connect-target" data-id="${esc(t.id)}">点此接入实时控制</button>` : ''}
             </div>
           </div>
           <div class="agent-master">
@@ -350,7 +350,7 @@
     if (!sites.length || !targets.length) {
       return `<div class="card empty-state"><div class="empty-title">${!sites.length ? '没有匹配的网站账号' : '没有识别到 AI'}</div><div class="empty-desc">你可以通过「导入登录态」批量同步或扫码添加网站；已识别的 AI 可在「AI 行」视图下直接查看。</div><button class="btn primary" data-action="open-browser-import">导入登录态</button></div>`;
     }
-    const headCells = targets.map(t => `<th><div class="col-head"><div class="col-head-top">${esc(t.name)}</div><div class="col-sub">${t.online ? '实时控制' : t.mode === 'closed' ? '离线直写' : '运行未接入'}</div></div></th>`).join('');
+    const headCells = targets.map(t => `<th><div class="col-head"><div class="col-head-top">${esc(t.name)}</div><div class="col-sub">${t.online ? '实时控制' : t.mode === 'closed' ? '离线直写' : t.offlineOnly ? '离线直写（运行中）' : '运行未接入'}</div></div></th>`).join('');
     const bodyRows = sites.map(s => {
       const tds = targets.map(t => {
         const on = Boolean(d.switches[s.id]?.[t.id]);
@@ -398,7 +398,7 @@
     const cards = d.targets.map(t => {
       const badge = t.online ? '<span class="badge green">● 实时控制已连接</span>'
         : t.mode === 'closed' ? '<span class="badge blue">支持离线直写</span>'
-        : t.mode === 'running_uncontrolled' ? '<span class="badge orange">运行中 · 未接入实时控制</span>'
+        : t.mode === 'running_uncontrolled' ? `<span class="badge orange">${t.offlineOnly ? '内置浏览器运行中 · 空闲后自动写入' : '运行中 · 未接入实时控制'}</span>`
         : '<span class="badge gray">未运行</span>';
       return `<div class="info-card">
         <div class="card-head">
@@ -411,7 +411,7 @@
         </div>
         <div style="font-size:0.78rem;color:var(--text-2)">主程序：${t.exePath ? esc(t.exePath) : '<span style="color:var(--orange)">未自动定位（离线直写仍可用）</span>'}</div>
         <div class="card-actions">
-          ${!t.online ? `<button class="btn small primary" data-action="connect-target" data-id="${esc(t.id)}">接入实时控制</button>` : `<span class="chip">实时端口 ${t.debugPort || ''}</span>`}
+          ${t.online ? `<span class="chip">实时端口 ${t.debugPort || ''}</span>` : t.offlineOnly ? `<span class="chip">离线直写</span>` : `<button class="btn small primary" data-action="connect-target" data-id="${esc(t.id)}">接入实时控制</button>`}
           <button class="btn small" data-action="agent-master" data-id="${esc(t.id)}" data-on="0">收回此 AI 所有开关</button>
           <button class="btn small" data-action="rename-target" data-id="${esc(t.id)}" data-label="${esc(t.name)}" data-exe="${esc(t.exePath)}">重命名 / exe</button>
           <button class="btn small ghost" data-action="ignore-target" data-id="${esc(t.id)}">忽略</button>

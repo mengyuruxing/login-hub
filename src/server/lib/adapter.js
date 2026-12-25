@@ -51,14 +51,15 @@ class Adapter {
 
   async runtime(target, opts = {}) {
     // 调试端口能响应即视为在线，避免进程快照缓存滞后把在线目标误判为未运行
-    if (target.debugPort && await isPortCdp(target.debugPort)) {
+    if (!target.offlineOnly && target.debugPort && await isPortCdp(target.debugPort)) {
       return { mode: 'online', label: '实时控制已连接', running: true, online: true };
     }
     const procs = opts.procs || null;
-    const running = procs
-      ? processCtl.selectTargetProcesses(procs, target).length > 0
-      : await processCtl.isRunning(target);
+    const running = target.runtimeProcessNames && target.runtimeProcessNames.length
+      ? (procs ? processCtl.selectRuntimeProcesses(procs, target).length > 0 : await processCtl.isRuntimeRunning(target))
+      : (procs ? processCtl.selectTargetProcesses(procs, target).length > 0 : await processCtl.isRunning(target));
     if (!running) return { mode: 'closed', label: '未运行（支持离线直写）', running: false, online: false };
+    if (target.offlineOnly) return { mode: 'running_uncontrolled', label: '内置浏览器运行中（空闲退出后自动写入）', running: true, online: false };
     return { mode: 'running_uncontrolled', label: '运行中（未接入实时控制）', running: true, online: false };
   }
 
@@ -280,6 +281,11 @@ class Adapter {
   }
 
   async connectTarget(target, { restartIfNeeded = false } = {}) {
+    if (target.offlineOnly) {
+      const err = new Error('该内置浏览器由独立浏览器引擎承载，暂不支持接入实时控制；关闭内置浏览器或等待其空闲退出后会自动离线写入。');
+      err.code = 'OFFLINE_ONLY';
+      throw err;
+    }
     const { findFreePort } = require('./cdp');
     if (!target.exePath) throw new Error('未找到主程序 exe，请先手动指定');
     const allTargets = this.state && this.state.data && this.state.data.targets ? Object.values(this.state.data.targets) : [];

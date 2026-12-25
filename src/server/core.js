@@ -114,7 +114,7 @@ class LoginHubCore {
             } catch (err) {
               if (err.code === 'RUNNING_UNCONTROLLED' || err.code === 'NO_PARTITION_VIEW') {
                 this.pending.set(pkey, { siteId: sid, targetId: target.id });
-                this.state.setCellStatus(sid, target.id, { state: 'pending', text: '待更新', detail: '新 Cookie 已入保险库，目标关闭后将自动更新' });
+                this.state.setCellStatus(sid, target.id, { state: 'pending', text: '待更新', detail: target.offlineOnly ? '新 Cookie 已入保险库，内置浏览器空闲退出或关闭后自动更新' : '新 Cookie 已入保险库，目标关闭后将自动更新' });
               }
             }
           }
@@ -281,6 +281,7 @@ class LoginHubCore {
         iconUrl: `/icons/${t.id}.png`,
         iconColor: colorFromString(t.name), iconLetter: (t.name || 'A').replace(/[（(].*/, '').slice(0, 1),
         rootDir: t.rootDir, debugPort: t.debugPort || null, ignored: t.ignored, custom: Boolean(t.custom),
+        offlineOnly: Boolean(t.offlineOnly),
         mode: rt.mode, modeLabel: rt.label, running: rt.running, online: rt.online,
         switchesEnabledCount: Object.entries(this.state.data.switches).filter(([sid, m]) => m && m[t.id] && this.vault.getInternal(sid)).length,
       };
@@ -332,10 +333,13 @@ class LoginHubCore {
       if (err.code === 'RUNNING_UNCONTROLLED' || err.code === 'NO_PARTITION_VIEW') {
         this.state.setSwitch(siteId, targetId, on);
         this.pending.set(pkey, { siteId, targetId });
+        const offlineHint = target.offlineOnly
+          ? (on ? '将在内置浏览器空闲退出或关闭后自动写入。' : '将在内置浏览器空闲退出或关闭后自动删除凭证。')
+          : (on ? '将在该 AI 关闭时自动写入；也可点“立即重启生效”。' : '将在该 AI 关闭时自动删除凭证；也可点“立即重启移出”。');
         this.state.setCellStatus(siteId, targetId, {
           state: on ? 'pending' : 'pending_off',
           text: on ? '待生效' : '待移出',
-          detail: err.code === 'NO_PARTITION_VIEW' ? err.message : (on ? '将在该 AI 关闭时自动写入；也可点“立即重启生效”。' : '将在该 AI 关闭时自动删除凭证；也可点“立即重启移出”。'),
+          detail: err.code === 'NO_PARTITION_VIEW' ? err.message : offlineHint,
         });
         await this.state.saveConfig();
         this.state.bump();
@@ -541,7 +545,7 @@ class LoginHubCore {
           const pkey = `${s.id}|${targetId}`;
           this.state.setSwitch(s.id, targetId, on);
           this.pending.set(pkey, { siteId: s.id, targetId });
-          this.state.setCellStatus(s.id, targetId, { state: on ? 'pending' : 'pending_off', text: on ? '待生效' : '待移出', detail: '已批量加入队列，将在该 AI 关闭时自动完成' });
+          this.state.setCellStatus(s.id, targetId, { state: on ? 'pending' : 'pending_off', text: on ? '待生效' : '待移出', detail: target.offlineOnly ? '已批量加入队列，将在内置浏览器空闲退出或关闭后自动完成' : '已批量加入队列，将在该 AI 关闭时自动完成' });
         }
         pendingCount = todo.length;
       } else {

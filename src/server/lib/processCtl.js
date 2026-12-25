@@ -79,6 +79,21 @@ function selectTargetProcesses(all, target) {
   return matched;
 }
 
+// 部分 AI 的内置浏览器由独立引擎进程承载（如 OpenCode 的 opencode-browser-engine.exe）。
+// 这类目标只按引擎进程名判断运行状态，避免主程序常驻导致离线直写被永久阻塞。
+function selectRuntimeProcesses(all, target) {
+  const names = Array.isArray(target.runtimeProcessNames) ? target.runtimeProcessNames.map(norm).filter(Boolean) : [];
+  if (!names.length) return selectTargetProcesses(all, target);
+  const matched = [];
+  for (const p of all || []) {
+    if (!p || !p.ProcessId || p.ProcessId === process.pid) continue;
+    if (isCaptureProc(p) || isProtectedCommandLine(p.CommandLine)) continue;
+    const pName = norm(p.Name || path.basename(String(p.ExecutablePath || '')));
+    if (names.includes(pName)) matched.push(p);
+  }
+  return matched;
+}
+
 async function findTargetProcesses(target, { procs = null, force = false } = {}) {
   const all = procs || await listProcesses(force);
   return selectTargetProcesses(all, target);
@@ -88,6 +103,17 @@ async function isRunning(target, { procs = null } = {}) {
   try {
     const list = await findTargetProcesses(target, { procs });
     return list.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function isRuntimeRunning(target, { procs = null, force = false } = {}) {
+  try {
+    const names = Array.isArray(target.runtimeProcessNames) ? target.runtimeProcessNames.map(norm).filter(Boolean) : [];
+    if (!names.length) return await isRunning(target, { procs });
+    const all = procs || await listProcesses(force);
+    return selectRuntimeProcesses(all, target).length > 0;
   } catch {
     return false;
   }
@@ -141,4 +167,4 @@ foreach ($id in $ids) {
   return { closed: true, forced: true };
 }
 
-module.exports = { listProcesses, selectTargetProcesses, findTargetProcesses, isRunning, launch, closeGracefully };
+module.exports = { listProcesses, selectTargetProcesses, selectRuntimeProcesses, findTargetProcesses, isRunning, isRuntimeRunning, launch, closeGracefully };

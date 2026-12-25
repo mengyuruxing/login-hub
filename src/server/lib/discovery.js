@@ -1,7 +1,10 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { runPowerShell } = require('./ps');
 const { shortHash } = require('./paths');
+
+const OPENCODE_EXE = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'ai.opencode.desktop', 'opencode-desktop.exe');
 
 const APP_NAME_MAP = {
   'com.qodercn.app.stable': { name: 'Qoder CN', keyword: 'qoder', exeHints: ['C:\\Qoder CN\\Qoder CN.exe', 'D:\\Qoder CN\\Qoder CN.exe', 'E:\\Qoder CN\\Qoder CN.exe'] },
@@ -10,8 +13,14 @@ const APP_NAME_MAP = {
   'kimi-desktop': { name: 'Kimi 桌面版', keyword: 'kimi' },
   'minimax': { name: 'MiniMax Code', keyword: 'minimax' },
   'codebuddy cn': { name: 'CodeBuddy CN', keyword: 'codebuddy', friendlyAliases: ['CodeBuddy', 'WorkBuddy'] },
+  'workbuddy': { name: 'WorkBuddy', keyword: 'workbuddy', partitionAllow: /^agent-browser-preview-webview$/ },
   'trae cn': { name: 'Trae CN', keyword: 'trae' },
   'ai.opencode.desktop': { name: 'OpenCode', keyword: 'opencode' },
+  'opencode': { name: 'OpenCode', keyword: 'opencode', exeHints: [OPENCODE_EXE] },
+  'co.anomaly.opencode': {
+    name: 'OpenCode', keyword: 'opencode', exeHints: [OPENCODE_EXE],
+    allowProfileSessions: true, runtimeProcessNames: ['opencode-browser-engine.exe'], offlineOnly: true,
+  },
   'qoderwork cn': { name: 'QoderWork', keyword: 'qoderwork' },
   '@deepseek-ai': { name: 'DeepSeek Harness', keyword: 'deepseek', allowRootSession: true },
 };
@@ -124,28 +133,48 @@ async function scanTargets(state) {
     if (fs.existsSync(roaming)) roots.push(roaming);
   }
 
-  const appDirs = [];
-  for (const root of roots) appDirs.push(...safeDirs(root));
+  const scanEntries = [];
+  const addScanDir = (appDir, extra = {}) => {
+    if (!appDir) return;
+    scanEntries.push({ appDir, folderName: path.basename(appDir), meta: null, ...extra });
+  };
+  for (const root of roots) for (const d of safeDirs(root)) addScanDir(d);
   for (const extra of (state.data.settings?.extraScanRoots || [])) {
     if (!extra || !fs.existsSync(extra)) continue;
-    appDirs.push(...safeDirs(extra));
-    if (fs.existsSync(path.join(extra, 'Local State'))) appDirs.push(extra);
+    for (const d of safeDirs(extra)) addScanDir(d);
+    if (fs.existsSync(path.join(extra, 'Local State'))) addScanDir(extra);
   }
+  // 非 Roaming 的已知数据目录：WorkBuddy（~/.workbuddy/app/session）、OpenCode（%LOCALAPPDATA%/co.anomaly.opencode/browser-profile-*）
+  const workBuddyHome = path.join(os.homedir(), '.workbuddy');
+  if (fs.existsSync(workBuddyHome)) addScanDir(workBuddyHome, { folderName: 'WorkBuddy', meta: APP_NAME_MAP['workbuddy'] });
+  const openCodeHome = path.join(process.env.LOCALAPPDATA || '', 'co.anomaly.opencode');
+  if (openCodeHome && fs.existsSync(openCodeHome)) addScanDir(openCodeHome, { folderName: 'OpenCode', meta: APP_NAME_MAP['co.anomaly.opencode'] });
 
-  for (const appDir of appDirs) {
-    const folder = path.basename(appDir);
+  for (const entry of scanEntries) {
+    const appDir = entry.appDir;
+    const folder = entry.folderName || path.basename(appDir);
     if (folder.toLowerCase().includes('login-hub')) continue;
 
     for (const lsInfo of findLocalStateDirs(appDir)) {
+      const meta = entry.meta || APP_NAME_MAP[folder.toLowerCase()] || {};
       const entries = [];
       for (const partDir of safeDirs(path.join(lsInfo.dir, 'Partitions'))) {
+        const partName = path.basename(partDir);
+        if (meta.partitionAllow && !meta.partitionAllow.test(partName)) continue;
         const ck = path.join(partDir, 'Network', 'Cookies');
-        if (fs.existsSync(ck)) entries.push({ partName: path.basename(partDir), cookieDb: ck, isRootSession: false });
+        if (fs.existsSync(ck)) entries.push({ partName, cookieDb: ck, isRootSession: false });
       }
-      const meta = APP_NAME_MAP[folder.toLowerCase()] || {};
       const rootCk = path.join(lsInfo.dir, 'Network', 'Cookies');
       if (meta.allowRootSession && fs.existsSync(rootCk) && lsInfo.dir !== appDir) {
         entries.push({ partName: path.basename(lsInfo.dir), cookieDb: rootCk, isRootSession: true });
+      }
+      if (meta.allowProfileSessions) {
+        for (const profDir of safeDirs(lsInfo.dir)) {
+          const profName = path.basename(profDir);
+          if (!/^(Default|Profile \d+)$/i.test(profName)) continue;
+          const ck = path.join(profDir, 'Network', 'Cookies');
+          if (fs.existsSync(ck)) entries.push({ partName: profName, cookieDb: ck, isRootSession: false, profileSession: true });
+        }
       }
 
       for (const item of entries) {
@@ -156,7 +185,7 @@ async function scanTargets(state) {
         if (subName !== folder && !/^(session|userdata|user data)$/i.test(subName)) baseName += `（${subName}）`;
 
         let name = baseName;
-        if (!isRootSession && partName && partName !== 'default' && partName !== 'main') {
+        if (!isRootSession && partName && !/^(default|main)$/i.test(partName)) {
           if (/browser/i.test(partName)) name = `${baseName} · 内置浏览器`;
           else if (/crawler/i.test(partName)) name = `${baseName} · 网页会话`;
           else if (/webview/i.test(partName)) name = `${baseName} · 网页视图`;
@@ -174,6 +203,8 @@ async function scanTargets(state) {
           partition: isRootSession ? '' : partName,
           isRootSession, exePath, iconSource, hasExe,
           defaultIgnored: defaultIgnoredPartition(partName, folder) || !hasExe,
+          runtimeProcessNames: meta.runtimeProcessNames || undefined,
+          offlineOnly: Boolean(meta.offlineOnly),
           custom: false,
         });
       }
