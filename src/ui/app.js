@@ -272,7 +272,7 @@
       const totalCount = d.sites.length;
       const someOn = onCount > 0;
       const expanded = S.expandedTargets.has(t.id) || Boolean(q);
-      const modeText = t.online ? '实时已连接' : t.mode === 'closed' ? '离线可用' : t.mode === 'running_uncontrolled' ? '运行中未接入' : '未运行';
+      const modeText = t.online ? '实时已连接' : t.mode === 'closed' ? '离线可用' : t.mode === 'running_uncontrolled' ? '运行中未接入' : t.mode === 'unknown' ? '检测中' : '未运行';
       const sel = S.rowSelections[t.id] || (S.rowSelections[t.id] = {});
 
       const pendingItems = d.sites.filter(s => {
@@ -399,6 +399,7 @@
       const badge = t.online ? '<span class="badge green">● 实时控制已连接</span>'
         : t.mode === 'closed' ? '<span class="badge blue">支持离线直写</span>'
         : t.mode === 'running_uncontrolled' ? '<span class="badge orange">运行中 · 未接入实时控制</span>'
+        : t.mode === 'unknown' ? '<span class="badge gray">检测中</span>'
         : '<span class="badge gray">未运行</span>';
       return `<div class="info-card">
         <div class="card-head">

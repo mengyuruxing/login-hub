@@ -213,6 +213,21 @@ class LoginHubCore {
     return { ok: true, removedCount: ids.length, labels: targetsToRemove.slice(0, 20).map(s => s.label) };
   }
 
+  restorePendingFromState() {
+    this.pending.clear();
+    const targets = this.state.data.targets || {};
+    for (const [key, status] of Object.entries(this.state.data.cellStatus || {})) {
+      if (!status || (status.state !== 'pending' && status.state !== 'pending_off')) continue;
+      const sep = key.indexOf('|');
+      if (sep <= 0) continue;
+      const siteId = key.slice(0, sep);
+      const targetId = key.slice(sep + 1);
+      const target = targets[targetId];
+      if (!target || target.ignored || !this.vault.getInternal(siteId)) continue;
+      this.pending.set(key, { siteId, targetId });
+    }
+  }
+
   async init() {
     await this.vault.load();
     await this.consolidateVaultGroups();
@@ -223,6 +238,7 @@ class LoginHubCore {
     for (const key of Object.keys(this.state.data.switches)) {
       if (!this.vault.getInternal(key)) delete this.state.data.switches[key];
     }
+    this.restorePendingFromState();
     await this.refreshRuntimes(true);
     // Clean stale setup backups older than 2 hours from system temp (never touch active ones)
     try {
@@ -243,8 +259,9 @@ class LoginHubCore {
   async refreshRuntimes(force = false) {
     if (!force && Date.now() - this.runtimeCacheAt < 5000) return this.runtimeCache;
     if (this.runtimeRefreshing) {
-      if (!force) return this.runtimeCache;
+      // 等待正在进行的刷新完成，避免并发请求返回旧缓存后被 targetRuntime 误判为“未知/未运行”
       await this.runtimeRefreshing.catch(() => {});
+      if (!force) return this.runtimeCache;
     }
     const task = (async () => {
       const procs = await processCtl.listProcesses(true);
@@ -269,7 +286,8 @@ class LoginHubCore {
   }
 
   targetRuntime(t) {
-    if (this.runtimeCache.has(t.id) && Date.now() - this.runtimeCacheAt < 6000) return this.runtimeCache.get(t.id);
+    // 只要曾经成功探测过就返回最近一次结果；刷新失败或进行中时保持状态稳定，避免误显示“未运行”
+    if (this.runtimeCache.has(t.id)) return this.runtimeCache.get(t.id);
     return { mode: 'unknown', label: '检测中', running: false, online: false };
   }
 

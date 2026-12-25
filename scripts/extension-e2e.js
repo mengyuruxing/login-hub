@@ -88,6 +88,14 @@ async function evalInClient(client, expression) {
     if (!wc) throw new Error('未找到自研插件 Service Worker');
     await wc.send('Runtime.enable');
 
+    // Let the service worker's startup auto-pair settle before pointing storage at the isolated test hub.
+    // Otherwise a delayed startup save can overwrite bridgeUrl back to the default 18765 and hit a real gateway.
+    for (let i = 0; i < 20; i++) {
+      const cur = await evalInClient(wc, `chrome.storage.local.get(['pairToken']).then(x => x)`).catch(() => ({}));
+      if (cur.pairToken) break;
+      await sleep(300);
+    }
+
     // Point bridgeUrl to temporary test server and clear pairToken to verify ZERO-TOUCH auto pairing
     await evalInClient(wc, `chrome.storage.local.set({ bridgeUrl: ${JSON.stringify('http://127.0.0.1:' + realHubPort)}, pairToken: '', lastSyncAt: 0 })`);
 
