@@ -21,7 +21,8 @@ if (Test-Path -LiteralPath $runtimeFile) {
 }
 
 if (-not $ready) {
-  $node = 'C:\Program Files\nodejs\node.exe'
+  $node = Join-Path $root 'runtime\node.exe'
+  if (-not (Test-Path -LiteralPath $node)) { $node = 'C:\Program Files\nodejs\node.exe' }
   if (-not (Test-Path -LiteralPath $node)) { $node = 'node.exe' }
   $entry = Join-Path $root 'src\server\index.js'
   $psi = New-Object System.Diagnostics.ProcessStartInfo

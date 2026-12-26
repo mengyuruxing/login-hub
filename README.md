@@ -6,7 +6,7 @@
 ![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-blue)
 ![Runtime: Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.14-green)
 
-仓库地址：<https://github.com/mengyuruxing/login-hub> · 环境要求：Windows 10/11 + Node.js `>= 22.14`（推荐 24，自带 `node:sqlite`，零第三方运行时依赖）。
+仓库地址：<https://github.com/mengyuruxing/login-hub> · 环境要求：Windows 10/11。**下载官方便携包（内置 `runtime/node.exe`）无需安装 Node 即可直接运行**；从源码运行或 `npm start` 需 Node.js `>= 22.14`（推荐 24，自带 `node:sqlite`，零第三方运行时依赖）。
 
 **English summary:** Login Hub is an open-source, local-only Windows gateway for sharing cookie-based login sessions across AI applications' built-in Chromium/Electron browsers. A matrix of switches mounts (injects) or unmounts (revokes) specific site credentials into each AI's own browser partition. Credentials live in a Windows DPAPI-encrypted vault on disk, the UI never receives raw cookie values, and newly discovered AI browsers are disabled by default.
 
@@ -15,7 +15,7 @@
 [![登录态网关演示](assets/demo.gif)](https://www.bilibili.com/video/BV1MXSYzSE7L/)
 
 - **B站完整演示（约 2 分 29 秒）**：<https://www.bilibili.com/video/BV1MXSYzSE7L/>
-- **下载成片 / 30 秒短片 / 插件商店 ZIP**：见 [GitHub Releases · v1.0.0](https://github.com/mengyuruxing/login-hub/releases/tag/v1.0.0)
+- **下载最新便携包 / 一键升级脚本 / 插件包 / 成片**：见 [GitHub Releases 最新版](https://github.com/mengyuruxing/login-hub/releases/latest)（历史成片与演示素材见 [v1.0.0](https://github.com/mengyuruxing/login-hub/releases/tag/v1.0.0)）
 - 演示说明：全片演示数据均为**虚构测试 Cookie + 本地演示站点 `demo.test`**，不含任何真实账号，画面常驻「测试环境 · 虚构测试 Cookie」角标。旁白由本地 IndexTTS-2 合成（参考音色为公开非商用二创音色 `X-D-Lab/TTS-GPT_SoVITS-sunshine_girl`），BGM 与音效由代码合成，B站投稿已如实标注「含AI生成内容」。
 
 ## 功能特性
@@ -39,7 +39,8 @@
   - AI 正在运行但未接入实时端口时，开关进入「待生效 / 待移出」队列，在目标 AI 关闭后**自动完成**，绝不未经确认强杀你正在用的软件；也可由你确认后「立即重启生效」。
 - **采集窗口登录入库**：一键打开专属登录窗口（不会自动关闭你的日常浏览器），扫码/登录一次后点「识别网站」，自动列出识别到的网站卡片供勾选入库。也可以在登录态网关的采集窗口里同时开多个标签页批量登录多个网站。
 - **从已登录的 AI 提取**：如果某个 AI 的内置浏览器已经登录了网站，可以直接从它身上提取并识别网站入库，其他 AI 就能复用。
-- **自动发现新 AI（默认零权限）**：自动扫描常规 Electron 应用数据目录和微软商店打包应用目录，识别新的内置浏览器分区并加入列表，**所有开关默认关闭**，由你手动开启。非浏览器分区（遥测、MCP 组件、音乐播放器等）自动归入可恢复的「已忽略」分组。
+- **自动发现新 AI（默认零权限、广兼容多内核布局）**：同时扫描 `AppData\Roaming`、`AppData\Local`、匹配的微软商店/MSIX 应用目录、运行进程自定义 `--user-data-dir` 与额外扫描根目录；同时识别 `Partitions\*\Network\Cookies`、`Default/Profile *\Network\Cookies`、根会话 `Network\Cookies` 与 `EBWebView` 布局。已针对 WorkBuddy（CodeBuddy CN）、ZCode、OpenCode（旧 Electron 分区 + 新版 `co.anomaly.opencode` 独立 CEF 浏览器）、豆包与豆包工作、DeepSeek Harness、Qoder、MiniMax、Trae、Kimi、Claude、OpenAI Codex 等优化命名与进程匹配；找不到快捷方式也不会漏扫。**所有开关默认关闭**；游戏/系统 WebView2 缓存与内部遥测/MCP/`plugin-sandbox`/沙盒配置默认归入底部可一键恢复的「已忽略」分组，不刷屏。
+  - 对于运行中独占锁定 Cookie 库的 AI（如 ZCode、WorkBuddy 默认会话）以及新版 OpenCode 独立 CEF 引擎，开关会自动进入「待生效」队列，在目标内置浏览器关闭后几秒内自动离线写入（明文 `value` 与 `v10` 自适应），绝不强杀宿主进程。
 - **Magpie 骨架 + Apple Dynamic Design**：左侧毛玻璃导航栏（底部网关状态胶囊 + 底部设置入口）、iOS 胶囊弹簧开关、浅/深/跟随系统主题、字号缩放、减少动态效果模式、流畅的卡片与弹窗过渡。
 - **零第三方运行时依赖**：后端只使用 Node.js 内置模块（`http`、`crypto`、`node:sqlite`、`WebSocket`、`child_process`），前端为原生 HTML/CSS/JS。
 
@@ -62,13 +63,37 @@
    - 插件配对令牌：独立生成并以 DPAPI 加密持久化，存放在插件本地 `chrome.storage.local`，每次推送带 `X-Ext-Token` 并做常量时间比较；`/api/ext/push` 与 `/api/ext/ping` 同时校验扩展 `Origin`（默认仅固定扩展 ID，非任意 `chrome-extension://`）或精确匹配本服务端口号的回环 `Origin`（拒绝 `http://127.0.0.1.evil.com` 之类前缀伪造）；预检 `OPTIONS` 只在来源被允许时回显该 `Origin` 与 `Access-Control-Allow-Private-Network: true`，未允许来源一律 403 且不带 CORS 放行头。
 4. **插件网络出站硬锁死**：扩展 `manifest.json` 中通过 CSP `connect-src` 把插件代码允许连接的网络地址限制为 `http://127.0.0.1:*`、`http://localhost:*`（及对应 WebSocket 地址）；插件代码里没有任何外部服务器域名，也没有 `content_scripts` 注入页面或 `chrome.debugger` 权限。
    - 诚实说明权限模型：MV3 中 `chrome.cookies` 要读取所有网站的 Cookie 必须声明 `<all_urls>` 的 `host_permissions`（这同时赋予网络层面对该域名的访问能力），因此本项目用 **代码零外网地址 + `connect-src` 严格回环限制** 双重约束，并把源码完全公开供审查。
-5. **日志与诊断脱敏**：`data/` 目录已加入 `.gitignore`，不会进入开源仓库；日志与可下载诊断报告不含 Cookie 值。
-6. **新 AI 默认零授权**：新发现的 AI 列默认关闭全部网站开关。
-7. **不动 AI 全局规则**：不修改任何 AI 的全局提示词或规则配置。
+5. **更新器网络边界（仅网关后端、非插件）**：插件 CSP 仍锁死回环、绝不连外网；网关后端的更新检查只连接 GitHub 官方域名（`api.github.com`、`github.com`、`*.githubusercontent.com`，强制 HTTPS 且拒绝其他域名），下载后强校验 GitHub 返回的 `asset.digest`（SHA-256），不执行任何未经哈希校验的文件，且安装前必须有用户在界面显式确认。
+6. **日志与诊断脱敏**：`data/` 目录已加入 `.gitignore`，不会进入开源仓库；日志与可下载诊断报告不含 Cookie 值。
+7. **新 AI 默认零授权**：新发现的 AI 列默认关闭全部网站开关。
+8. **不动 AI 全局规则**：不修改任何 AI 的全局提示词或规则配置。
+
+## 下载与升级（普通用户最快路径）
+
+### 新用户：下载 Windows 便携包（免装 Node）
+1. 打开 [GitHub Releases](https://github.com/mengyuruxing/login-hub/releases/latest)，下载 `login-hub-windows-x64-v*.zip`（约 35 MB，已内置 Node 运行时）。
+2. 解压到一个固定目录（例如 `D:\apps\登录态网关`，不要放 `Downloads` 里用完即删）。
+3. 双击目录里的 **`登录态网关.vbs`** 即可启动后台并打开网关小窗口；再点「设置 → 开机自动启动后台网关」可按需开机自启。
+4. 加载同步插件时请选**解压目录下的 `extension/` 文件夹**（或 Release 里的 `login-hub-extension-local-fixed-id-v*.zip` 解压后加载）——它们带固定公钥 `key`，扩展 ID 恒定，开箱即符合默认 `fixed-only` 安全策略。商店包 `*-chromium-*.zip` 是剥离 `key` 的商店上架包，不建议本地直接加载。
+
+### 老用户：已经下载过 v1.0.0（或更早源码）怎么升级到新版？
+**实话实说**：v1.0.0 没有任何更新检查代码，网关只监听本机回环、也不连任何推送服务器，**我们无法隔空向已下载的电脑推送新版本**；而且 v1.0.0 的 Release 里当时只传了插件包、没传网关本体包。所以**这一次需要最后手动升级一次**，装好新版以后，后续新版本都能在软件内一键更新，不用再跑 GitHub。
+
+你的保险库 `data\vault.dpapi`、插件配对令牌 `data\ext-token.dpapi`、开关与待生效配置 `data\state.json` 全在 **`data/` 目录**里，升级只覆盖程序代码，**不碰 `data/`**（覆盖脚本还会先自动备份旧代码）：
+
+- **方式 A（最省事，一键脚本，推荐）**：从最新 Release 下载 `Update-LoginHub.cmd`（单独这一个文件即可）双击运行。它会自动从官方 GitHub Releases 拉取最新便携包、用 SHA-256 校验完整性、自动定位原安装目录、保留 `data/` 覆盖代码、并重启网关打开新界面。
+- **方式 B（手动覆盖）**：下载便携包 `login-hub-windows-x64-v*.zip` 解压，把里面的 `src`、`scripts`、`extension`、`runtime`、`package.json` 复制到你原来的安装目录覆盖（**不要复制或删除 `data/`**），然后双击原来的 `登录态网关.vbs`。
+  - 如果之前把扩展加载的是安装目录下的 `extension/` 文件夹，覆盖后扩展 ID 不变；在扩展管理页点一次「重新加载」（或重启浏览器）即可用上新版插件。同步策略默认更收紧为 `fixed-only`，若你用的是商店 ID 不同的插件，请在「设置 → 插件自动配对与推送策略」切到「仅白名单内扩展 ID」并填入扩展 ID。
+
+### 升级之后：以后的新版本怎么更新？
+进入网关界面 **「设置 → 版本与更新」**：
+- 点击 **「检查更新」** 查询官方仓库最新 Release；
+- 有新版本时点击 **「一键更新到 vX.Y.Z」** 并勾选确认：网关自动下载安装包、校验 SHA-256、备份旧代码到 `data/update-backup-*`、覆盖代码并重启后台、自动关闭旧界面窗口并弹出带新令牌的新窗口。保险库、账号和开关全部保留。
+- 隐私说明：开启「启动时自动检查新版本」（默认开，可关）时，网关后端只会在启动约 10 秒后经 HTTPS 向 `api.github.com` 发起一次**只读版本查询**，不上传任何数据、不下载文件；只有手动点「检查更新」或确认「一键更新」时才会请求 GitHub 并下载官方安装包。
 
 ## 安装与使用（Windows）
 
-### 方式一：安装到 `D:\apps` 并创建桌面快捷方式（推荐）
+### 方式一（源码部署）：安装到 `D:\apps` 并创建桌面快捷方式
 
 在项目目录执行：
 
@@ -101,6 +126,10 @@ npm start
 ## 开源、构建与测试
 
 本项目以 **MIT License** 完全开源（见 [LICENSE](LICENSE)），不包含任何用户数据或凭证。
+
+打包发布产物：
+- `npm run package:ext`：生成商店上架插件 ZIP（自动剥离 `manifest.key`）。
+- `npm run package:app`：生成带内置 Node 运行时的 `login-hub-windows-x64-v*.zip` 便携包、保留 `key` 的本地固定 ID 插件 ZIP、`Update-LoginHub.cmd` / `Update-LoginHub.ps1` 老用户升级脚本与 `SHA256SUMS.txt`（均输出到 `output/release/`）。
 
 ```bash
 # 运行单元测试（含真实 DPAPI 与 AES-256-GCM 测试）
@@ -138,7 +167,7 @@ login-hub/
 
 ## 开源说明
 
-仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。测试规模：20 条单元测试 + 7 条自包含集成测试 + 8 条真插件 E2E。
+仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。测试规模：28 条单元测试 + 9 条自包含集成测试 + 8 条真插件 E2E。
 
 - **贡献与治理（主管负责制）**：任何改动请走分支 + Pull Request；合并前必须经过 **AI 初审 + 主管 @mengyuruxing 本人批准**（`main` 已开启分支保护，禁止直接推送/强推），详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 PR 模板。
 - **接手维护**请看 **[HANDOFF.md](HANDOFF.md)**（代码地图、安全红线、发布流程、治理规则、已知限制与 Backlog）。

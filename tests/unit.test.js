@@ -415,3 +415,355 @@ test("findFreePort skips excluded ports", async () => {
   assert.notEqual(p, busy);
   assert.ok(p > busy && p <= busy + 5);
 });
+
+function makeTempDir(prefix) {
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function makeCookiesDb(file) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE IF NOT EXISTS cookies (
+    creation_utc INTEGER NOT NULL DEFAULT 0, host_key TEXT NOT NULL, top_frame_site_key TEXT NOT NULL DEFAULT '',
+    top_frame_party TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, value TEXT NOT NULL,
+    encrypted_value BLOB NOT NULL DEFAULT X'', path TEXT NOT NULL, expires_utc INTEGER NOT NULL DEFAULT 0,
+    is_secure INTEGER NOT NULL DEFAULT 0, is_httponly INTEGER NOT NULL DEFAULT 0,
+    last_access_utc INTEGER NOT NULL DEFAULT 0, has_expires INTEGER NOT NULL DEFAULT 0,
+    is_persistent INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 1,
+    samesite INTEGER NOT NULL DEFAULT 0, source_scheme INTEGER NOT NULL DEFAULT 0,
+    source_port INTEGER NOT NULL DEFAULT -1, last_update_utc INTEGER NOT NULL DEFAULT 0,
+    source_type INTEGER NOT NULL DEFAULT 1, has_cross_site_ancestor INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (host_key, name, path)
+  )`);
+  db.close();
+}
+
+function makeProfileTree(rootDir, cookieRelPaths, prefsByProf = {}) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  fs.mkdirSync(rootDir, { recursive: true });
+  fs.writeFileSync(path.join(rootDir, 'Local State'), JSON.stringify({ os_crypt: {} }), 'utf8');
+  for (const rel of cookieRelPaths) makeCookiesDb(path.join(rootDir, ...rel.split('/')));
+  for (const [prof, name] of Object.entries(prefsByProf)) {
+    const pdir = path.join(rootDir, prof);
+    fs.mkdirSync(pdir, { recursive: true });
+    fs.writeFileSync(path.join(pdir, 'Preferences'), JSON.stringify({ profile: { name } }), 'utf8');
+  }
+}
+
+test("discovery scans Local+Default+root sessions for WorkBuddy/ZCode/OpenCode/DoubaoWork, hides non-AI noise and honours hasExe=false", async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { scanTargets, resolveManualTargetEntries } = require('../src/server/lib/discovery');
+  const tmp = makeTempDir('lh-disc-');
+  try {
+    const roaming = path.join(tmp, 'Roaming');
+    const local = path.join(tmp, 'Local');
+    makeProfileTree(path.join(local, 'DoubaoWork', 'User Data'),
+      ['Default/Network/Cookies', 'Profile 2/Network/Cookies', 'Partitions/telemetry/Network/Cookies'],
+      { Default: '您的 豆包工作浏览器', 'Profile 2': 'Saman Login Sandbox' });
+    makeProfileTree(path.join(local, 'co.anomaly.opencode', 'browser-profile-abc'), ['Default/Network/Cookies']);
+    makeProfileTree(path.join(roaming, 'CodeBuddy CN'),
+      ['Network/Cookies', 'Partitions/genie-webview/Network/Cookies', 'Partitions/main/Network/Cookies']);
+    makeProfileTree(path.join(roaming, 'ZCode', 'session'),
+      ['Network/Cookies', 'Partitions/zcode-embedded-browser/Network/Cookies', 'Partitions/plugin-sandbox-v2-1/Network/Cookies', 'Partitions/zcode-rewards/Network/Cookies']);
+    makeProfileTree(path.join(roaming, 'dev.zcode.app'), ['Network/Cookies']);
+    makeProfileTree(path.join(local, 'WindowsOobeAppHost', 'EBWebView'), ['Default/Network/Cookies']);
+    makeProfileTree(path.join(local, 'RandomNonAiTool'), ['Default/Network/Cookies']);
+    makeProfileTree(path.join(local, 'MyCustomIDE'), ['Default/Network/Cookies']);
+
+    const customRoot = path.join(local, 'DoubaoWork', 'User Data');
+    const state = {
+      data: {
+        targets: {},
+        customTargets: [{ id: 't_custom_x', name: '我的自定义', folderName: 'custom', rootDir: customRoot, appDir: customRoot, userDataDir: customRoot, localStatePath: path.join(customRoot, 'Local State'), cookieDb: path.join(customRoot, 'Default', 'Network', 'Cookies'), ignored: false, ignoredExplicit: false }],
+        settings: {},
+      },
+      async saveConfig() {},
+    };
+    const all = await scanTargets(state, { appData: roaming, localAppData: local, packagesRoot: path.join(tmp, 'Packages'), shortcuts: [], skipProcessRoots: true, extraScanRoots: [path.join(local, 'MyCustomIDE')] });
+    const findBySuffix = suffix => all.find(t => t.cookieDb.toLowerCase().endsWith(suffix.toLowerCase()) && !t.custom);
+
+    const dwDefault = findBySuffix('DoubaoWork\\User Data\\Default\\Network\\Cookies');
+    assert.ok(dwDefault, 'DoubaoWork Default cookie DB should be discovered');
+    assert.equal(dwDefault.defaultIgnored, false);
+    assert.equal(dwDefault.ignored, false);
+    assert.ok(dwDefault.name.includes('豆包工作'));
+    assert.equal(dwDefault.hasExe, false); // 无快捷方式不再被默认藏进忽略区
+
+    const dwSandbox = findBySuffix('Profile 2\\Network\\Cookies');
+    assert.equal(dwSandbox.defaultIgnored, true, 'sandbox profile must be defaultIgnored');
+    assert.equal(findBySuffix('telemetry\\Network\\Cookies').defaultIgnored, true);
+
+    const ocNew = findBySuffix('browser-profile-abc\\Default\\Network\\Cookies');
+    assert.equal(ocNew.defaultIgnored, false);
+    assert.equal(ocNew.offlinePreferred, true);
+    assert.equal(ocNew.processMatchMode, 'userDataOnly');
+    assert.equal(ocNew.name, 'OpenCode · 独立浏览器');
+
+    const wbRoot = findBySuffix('CodeBuddy CN\\Network\\Cookies');
+    assert.equal(wbRoot.defaultIgnored, false);
+    assert.equal(wbRoot.isRootSession, true);
+    assert.ok(wbRoot.name.includes('WorkBuddy'));
+    assert.equal(findBySuffix('genie-webview\\Network\\Cookies').defaultIgnored, false);
+    assert.equal(findBySuffix('CodeBuddy CN\\Partitions\\main\\Network\\Cookies').defaultIgnored, true);
+
+    const zcRoot = findBySuffix('ZCode\\session\\Network\\Cookies');
+    assert.equal(zcRoot.defaultIgnored, false);
+    assert.equal(zcRoot.appDir.toLowerCase(), path.join(roaming, 'ZCode').toLowerCase());
+    assert.equal(findBySuffix('zcode-embedded-browser\\Network\\Cookies').defaultIgnored, false);
+    assert.equal(findBySuffix('plugin-sandbox-v2-1\\Network\\Cookies').defaultIgnored, true);
+    assert.equal(findBySuffix('zcode-rewards\\Network\\Cookies').defaultIgnored, true);
+    assert.ok(findBySuffix('dev.zcode.app\\Network\\Cookies').name.startsWith('ZCode · 默认会话'));
+
+    assert.equal(findBySuffix('WindowsOobeAppHost\\EBWebView\\Default\\Network\\Cookies'), undefined, 'blocklisted system cache is not even scanned');
+    const nonAi = findBySuffix('RandomNonAiTool\\Default\\Network\\Cookies');
+    assert.ok(nonAi && nonAi.defaultIgnored && nonAi.ignored, 'unknown non-AI folder goes to ignored list instead of home');
+    assert.equal(findBySuffix('MyCustomIDE\\Default\\Network\\Cookies').defaultIgnored, false, 'extraScanRoots forces visibility');
+
+    // 手动添加解析：只含 Default\Network\Cookies（无 Partitions）的目录也能解析出来
+    const manual = resolveManualTargetEntries(path.join(local, 'DoubaoWork', 'User Data'), { shortcuts: [] });
+    assert.ok(manual.found.some(f => f.profileDir === 'Default' && !f.defaultIgnored));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("process selection userDataOnly matches CEF engine by user-data-dir only and never matches host desktop app", () => {
+  const { selectTargetProcesses } = require('../src/server/lib/processCtl');
+  const target = {
+    processMatchMode: 'userDataOnly',
+    userDataDir: 'C:\\Users\\a\\AppData\\Local\\co.anomaly.opencode\\browser-profile-1',
+    rootDir: 'C:\\Users\\a\\AppData\\Local\\co.anomaly.opencode\\browser-profile-1',
+    exePath: 'C:\\Programs\\opencode-desktop.exe',
+  };
+  const all = [
+    { ProcessId: 11, Name: 'opencode-desktop.exe', ExecutablePath: 'C:\\Programs\\opencode-desktop.exe', CommandLine: '"C:\\Programs\\opencode-desktop.exe"' },
+    { ProcessId: 12, Name: 'opencode-browser-engine.exe', ExecutablePath: 'C:\\Tools\\opencode-browser-engine.exe', CommandLine: 'opencode-browser-engine.exe --user-data-dir="C:\\Users\\a\\AppData\\Local\\co.anomaly.opencode\\browser-profile-1"' },
+    { ProcessId: 13, Name: 'chrome.exe', ExecutablePath: 'C:\\Chrome\\chrome.exe', CommandLine: 'chrome.exe --user-data-dir="C:\\Other\\profile"' },
+  ];
+  const m = selectTargetProcesses(all, target);
+  assert.deepEqual(m.map(p => p.ProcessId), [12]);
+});
+
+test("sqliteStore converts locked/busy Cookie DB errors into DB_LOCKED and writes cleanly after release", () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const sqliteStore = require('../src/server/lib/sqliteStore');
+  const tmp = makeTempDir('lh-lock-');
+  const file = path.join(tmp, 'Cookies');
+  try {
+    makeCookiesDb(file);
+    const locker = new DatabaseSync(file);
+    try {
+      locker.exec('PRAGMA journal_mode = DELETE');
+      locker.exec('BEGIN EXCLUSIVE');
+      assert.throws(
+        () => sqliteStore.applyOffline(file, [{ domain: '.example.com', name: 'k1', value: 'v1', path: '/' }]),
+        err => err && err.code === 'DB_LOCKED',
+      );
+      assert.throws(() => sqliteStore.revokeOffline(file, [{ domain: '.example.com', name: 'k1', path: '/' }]), err => err && err.code === 'DB_LOCKED');
+    } finally {
+      try { locker.exec('ROLLBACK'); } catch {}
+      locker.close();
+    }
+    const r = sqliteStore.applyOffline(file, [{ domain: '.example.com', name: 'k1', value: 'v1', path: '/' }]);
+    assert.equal(r.appliedCount, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("pending queue persists into state.json and restores from persisted pending, cellStatus and unapplied switches", async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { LoginHubCore } = require('../src/server/core');
+  const { StateStore } = require('../src/server/lib/stateStore');
+  const tmp = makeTempDir('lh-pend-');
+  const core = new LoginHubCore(tmp);
+  try {
+    core.vault.data.sites = [
+      { id: 's1', domain: 'a.com', cookies: [{ domain: '.a.com', name: 'c', value: '1', path: '/' }] },
+      { id: 's2', domain: 'b.com', cookies: [{ domain: '.b.com', name: 'c', value: '2', path: '/' }] },
+      { id: 's3', domain: 'c.com', cookies: [{ domain: '.c.com', name: 'c', value: '3', path: '/' }] },
+    ];
+    core.state.data.targets = {
+      t1: { id: 't1', name: 'T1', ignored: false },
+      tIgnored: { id: 'tIgnored', name: 'TI', ignored: true },
+    };
+    core.state.data.pending = { 's1|t1': { siteId: 's1', targetId: 't1' }, 'sGone|t1': { siteId: 'sGone', targetId: 't1' }, 's1|tIgnored': { siteId: 's1', targetId: 'tIgnored' } };
+    core.state.data.cellStatus = { 's2|t1': { state: 'pending_off', text: '待移出' } };
+    core.state.data.switches = { s3: { t1: true } }; // 老版本重启丢失 pending：开关开、未 applied
+    core.state.data.applied = {};
+    await core.state.saveConfig();
+
+    const fresh = new StateStore(tmp).load();
+    assert.ok(fresh.data.pending['s1|t1'], 'pending persisted on disk');
+
+    const count = core.restorePendingFromState();
+    assert.equal(count, 3);
+    assert.ok(core.pending.has('s1|t1'));
+    assert.ok(core.pending.has('s2|t1'));
+    assert.ok(core.pending.has('s3|t1'));
+    assert.ok(!core.pending.has('sGone|t1'));
+    assert.ok(!core.pending.has('s1|tIgnored'));
+    assert.equal(core.state.data.pending['s3|t1'].targetId, 't1');
+  } finally {
+    core.dpapi.dispose();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("tick keeps pending items on DB_LOCKED/transient failures instead of dropping them, clears only deleted targets/sites", async () => {
+  const fs = require('node:fs');
+  const { LoginHubCore } = require('../src/server/core');
+  const tmp = makeTempDir('lh-tick-');
+  const core = new LoginHubCore(tmp);
+  try {
+    core.vault.data.sites = [{ id: 's1', domain: 'a.com', cookies: [{ domain: '.a.com', name: 'c', value: '1', path: '/' }] }];
+    core.state.data.targets = { t1: { id: 't1', name: 'T1', ignored: false } };
+    core.state.data.settings.autoApplyWhenClosed = true;
+    core.state.data.settings.autoScanMinutes = 0;
+    core.refreshRuntimes = async () => {};
+    core.state.setSwitch('s1', 't1', true);
+    core.pending.set('s1|t1', { siteId: 's1', targetId: 't1' });
+
+    core.adapter.applySite = async () => { const e = new Error('locked'); e.code = 'DB_LOCKED'; throw e; };
+    await core.tick();
+    assert.equal(core.pending.has('s1|t1'), true);
+    assert.ok(core.state.data.pending['s1|t1']);
+
+    core.pendingRetryAt.clear();
+    core.adapter.applySite = async () => { throw new Error('temporary io glitch'); };
+    await core.tick();
+    assert.equal(core.pending.has('s1|t1'), true, 'transient error must not drop pending queue item');
+
+    // 目标关闭且可写后自动完成并移出队列
+    core.pendingRetryAt.clear();
+    core.adapter.applySite = async () => ({ ok: true, appliedCount: 1, appliedKeys: [{ name: 'c', domain: '.a.com', path: '/' }], mode: 'offline' });
+    await core.tick();
+    assert.equal(core.pending.has('s1|t1'), false);
+    assert.equal(core.state.isSwitchOn('s1', 't1'), true);
+    assert.ok(core.state.getApplied('s1', 't1'));
+  } finally {
+    core.dpapi.dispose();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("refreshRuntimes single-flights concurrent callers, keeps last known state on probe failure and never expires to unknown", async () => {
+  const fs = require('node:fs');
+  const { LoginHubCore } = require('../src/server/core');
+  const processCtl = require('../src/server/lib/processCtl');
+  const origList = processCtl.listProcesses;
+  const tmp = makeTempDir('lh-rt-');
+  const core = new LoginHubCore(tmp);
+  try {
+    core.state.data.targets = { t1: { id: 't1', name: 'T1', ignored: false } };
+    const t = core.state.data.targets.t1;
+    core.runtimeCache.set('t1', { mode: 'running_uncontrolled', label: '运行中（未接入实时控制）', running: true, online: false });
+    core.runtimeCacheAt = Date.now() - 60000; // 早已超过旧的 6 秒阈值
+    assert.equal(core.targetRuntime(t).mode, 'running_uncontrolled', 'stale runtime must not fall back to unknown');
+    assert.equal(core.targetRuntime(t).stale, true);
+
+    // 探测异常保留上次已知状态，绝不写成 closed
+    processCtl.listProcesses = async () => [];
+    core.adapter.runtime = async () => { throw new Error('probe failed'); };
+    await core.refreshRuntimes(true);
+    assert.equal(core.targetRuntime(t).mode, 'running_uncontrolled');
+
+    // 并发调用单飞去重：在途刷新时非 force 调用方也等待新结果而不是拿旧缓存
+    let listCalls = 0, rtCalls = 0;
+    let release;
+    const gate = new Promise(r => { release = r; });
+    processCtl.listProcesses = async () => { listCalls++; await gate; return []; };
+    core.adapter.runtime = async () => { rtCalls++; return { mode: 'running_uncontrolled', label: '运行中（未接入实时控制）', running: true, online: false }; };
+    const p1 = core.refreshRuntimes(true);
+    const p2 = core.refreshRuntimes(false);
+    release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(listCalls, 1);
+    assert.equal(rtCalls, 1);
+    assert.equal(r1, r2);
+    assert.equal(core.targetRuntime(t).mode, 'running_uncontrolled');
+  } finally {
+    processCtl.listProcesses = origList;
+    core.dpapi.dispose();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("updater version compare, asset selection, pure-Node zip extract (deflate + STORE + Chinese names) and traversal defense", () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const crypto = require('node:crypto');
+  const { createZip } = require('../scripts/package-extension');
+  const { compareVersions, pickAppAsset, extractZip, findPackageRoot, safeJoinInside } = require('../src/server/lib/updater');
+
+  assert.ok(compareVersions('1.1.0', '1.0.0') > 0);
+  assert.ok(compareVersions('v1.10.0', '1.2.0') > 0);
+  assert.ok(compareVersions('1.1.0-beta.1', '1.1.0') < 0);
+  assert.equal(compareVersions('1.1.0', 'v1.1.0'), 0);
+
+  const asset = pickAppAsset([
+    { name: 'login-hub-extension-chromium-v1.2.0.zip' },
+    { name: 'SHA256SUMS.txt' },
+    { name: 'login-hub-windows-x64-v1.2.0.zip', digest: 'sha256:abc' },
+  ]);
+  assert.equal(asset && asset.name, 'login-hub-windows-x64-v1.2.0.zip');
+  assert.equal(pickAppAsset([{ name: 'login-hub-extension-firefox-v1.2.0.zip' }]), null);
+
+  const tmp = makeTempDir('lh-zip-');
+  try {
+    const zipBuf = createZip([
+      { name: 'package.json', data: JSON.stringify({ name: 'login-hub', version: '1.2.0' }) },
+      { name: 'src/server/index.js', data: 'console.log("hi");' },
+      { name: '登录态网关.vbs', data: 'Set fso = CreateObject("Scripting.FileSystemObject")' },
+    ], { compress: true });
+    const dest = path.join(tmp, 'out');
+    const r = extractZip(zipBuf, dest);
+    assert.equal(r.extracted, 3);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dest, 'package.json'), 'utf8')).version, '1.2.0');
+    assert.equal(fs.existsSync(path.join(dest, '登录态网关.vbs')), true, 'Chinese filename extracted verbatim');
+    assert.equal(findPackageRoot(dest, '1.2.0').version, '1.2.0');
+    assert.throws(() => findPackageRoot(dest, '9.9.9'), /版本.*不符/);
+
+    // 防目录穿越与绝对路径
+    const evilZip = createZip([{ name: '../evil.txt', data: 'bad' }]);
+    assert.throws(() => extractZip(evilZip, path.join(tmp, 'evil')), /穿越|越界/);
+    assert.throws(() => safeJoinInside(dest, 'C:\\Windows\\evil.dll'), /绝对路径/);
+    assert.throws(() => safeJoinInside(dest, '/etc/passwd'), /绝对路径/);
+    assert.ok(crypto.createHash('sha256').update('abc').digest('hex').length === 64);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("manual target resolution supports Default-only, Partitions and root session directories without requiring Partitions", () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { resolveManualTargetEntries } = require('../src/server/lib/discovery');
+  const tmp = makeTempDir('lh-man-');
+  try {
+    const d1 = path.join(tmp, 'OnlyDefault');
+    makeProfileTree(d1, ['Default/Network/Cookies']);
+    const r1 = resolveManualTargetEntries(d1, { shortcuts: [] });
+    assert.ok(r1.found.some(f => f.profileDir === 'Default' && f.cookieDb.endsWith('Cookies')));
+
+    const d2 = path.join(tmp, 'OnlyRoot');
+    makeProfileTree(d2, ['Network/Cookies']);
+    const r2 = resolveManualTargetEntries(d2, { shortcuts: [] });
+    assert.ok(r2.found.some(f => f.isRootSession));
+
+    assert.throws(() => resolveManualTargetEntries(path.join(tmp, 'missing-dir'), { shortcuts: [] }), /目录不存在/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

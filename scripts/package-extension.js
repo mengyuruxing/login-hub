@@ -11,7 +11,8 @@ function crc32(buf) {
   return (~c) >>> 0;
 }
 
-function createZip(files) {
+function createZip(files, { compress = false } = {}) {
+  const zlib = require('node:zlib');
   const chunks = [];
   const central = [];
   let offset = 0;
@@ -20,37 +21,39 @@ function createZip(files) {
     const nameBuf = Buffer.from(f.name.replace(/\\/g, '/'), 'utf8');
     const data = Buffer.isBuffer(f.data) ? f.data : Buffer.from(f.data, 'utf8');
     const crc = crc32(data);
+    const method = compress ? 8 : 0;
+    const stored = compress ? zlib.deflateRawSync(data, { level: 6 }) : data;
 
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6);
-    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(method, 8);
     local.writeUInt16LE(0, 10);
     local.writeUInt16LE(0x5021, 12); // fixed DOS date (2026-01-01) for reproducible zips
     local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(stored.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(nameBuf.length, 26);
     local.writeUInt16LE(0, 28);
 
-    chunks.push(local, nameBuf, data);
+    chunks.push(local, nameBuf, stored);
 
     const cd = Buffer.alloc(46);
     cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE(20, 4);
     cd.writeUInt16LE(20, 6);
     cd.writeUInt16LE(0x0800, 8);
-    cd.writeUInt16LE(0, 10);
+    cd.writeUInt16LE(method, 10);
     cd.writeUInt16LE(0, 12);
     cd.writeUInt16LE(0x5021, 14);
     cd.writeUInt32LE(crc, 16);
-    cd.writeUInt32LE(data.length, 20);
+    cd.writeUInt32LE(stored.length, 20);
     cd.writeUInt32LE(data.length, 24);
     cd.writeUInt16LE(nameBuf.length, 28);
     cd.writeUInt32LE(offset, 42);
     central.push(Buffer.concat([cd, nameBuf]));
-    offset += local.length + nameBuf.length + data.length;
+    offset += local.length + nameBuf.length + stored.length;
   }
 
   const cdBuf = Buffer.concat(central);

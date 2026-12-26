@@ -186,6 +186,20 @@
   function renderApp() {
     if (!S.data) return;
     document.querySelectorAll('[data-nav]').forEach(btn => btn.classList.toggle('active', btn.dataset.nav === S.view));
+    const settingsBtn = document.querySelector('[data-nav="settings"]');
+    if (settingsBtn) {
+      let dot = settingsBtn.querySelector('.update-dot');
+      const hasUpd = Boolean(S.data.updateInfo && S.data.updateInfo.updateAvailable);
+      if (hasUpd && !dot) {
+        dot = document.createElement('span');
+        dot.className = 'update-dot badge orange';
+        dot.style.cssText = 'margin-left:auto;padding:1px 6px;font-size:0.68rem';
+        dot.textContent = '新版';
+        settingsBtn.appendChild(dot);
+      } else if (!hasUpd && dot) {
+        dot.remove();
+      }
+    }
     const [title, sub] = PAGE_META[S.view] || PAGE_META.matrix;
     $('#pageTitle').textContent = title;
     $('#pageSubtitle').textContent = sub;
@@ -264,15 +278,16 @@
       return `<div class="card empty-state"><div class="empty-title">还没有识别到 AI 的内置浏览器</div><div class="empty-desc">点击右上角「扫描新 AI」自动查找本机已安装的 AI，或者到「AI 与接入」手动添加目录。</div><button class="btn primary" data-action="scan-targets">扫描新 AI</button></div>`;
     }
 
-    const shownTargets = targets.filter(t => !q || t.name.toLowerCase().includes(q) || d.sites.some(s => s.label.toLowerCase().includes(q)));
+    const matchTarget = t => t.name.toLowerCase().includes(q) || (t.folderName || '').toLowerCase().includes(q) || (t.rootDir || '').toLowerCase().includes(q);
+    const shownTargets = targets.filter(t => !q || matchTarget(t) || d.sites.some(s => s.label.toLowerCase().includes(q)));
 
     const rows = shownTargets.map(t => {
-      const sites = d.sites.filter(s => !q || t.name.toLowerCase().includes(q) || s.label.toLowerCase().includes(q) || s.domain.toLowerCase().includes(q));
+      const sites = d.sites.filter(s => !q || matchTarget(t) || s.label.toLowerCase().includes(q) || s.domain.toLowerCase().includes(q));
       const onCount = d.sites.filter(s => d.switches[s.id]?.[t.id]).length;
       const totalCount = d.sites.length;
       const someOn = onCount > 0;
       const expanded = S.expandedTargets.has(t.id) || Boolean(q);
-      const modeText = t.online ? '实时已连接' : t.mode === 'closed' ? '离线可用' : t.mode === 'running_uncontrolled' ? '运行中未接入' : '未运行';
+      const modeText = t.online ? '实时已连接' : t.mode === 'closed' ? '离线可用' : t.mode === 'running_uncontrolled' ? '运行中未接入' : '检测中';
       const sel = S.rowSelections[t.id] || (S.rowSelections[t.id] = {});
 
       const pendingItems = d.sites.filter(s => {
@@ -325,7 +340,8 @@
             </div>
             <div class="agent-meta">
               <span>已开启 ${onCount} / ${totalCount} 个网站</span>
-              ${!t.online && t.mode === 'running_uncontrolled' ? `<button class="btn small ghost" style="padding:0 4px;font-size:0.75rem" data-action="connect-target" data-id="${esc(t.id)}">点此接入实时控制</button>` : ''}
+              ${!t.online && t.mode === 'running_uncontrolled' && !t.offlinePreferred ? `<button class="btn small ghost" style="padding:0 4px;font-size:0.75rem" data-action="connect-target" data-id="${esc(t.id)}">点此接入实时控制</button>` : ''}
+              ${t.offlinePreferred ? '<span style="font-size:0.76rem;color:var(--text-2)">· 独立内核，关闭内置浏览器后自动写入</span>' : ''}
             </div>
           </div>
           <div class="agent-master">
@@ -350,7 +366,7 @@
     if (!sites.length || !targets.length) {
       return `<div class="card empty-state"><div class="empty-title">${!sites.length ? '没有匹配的网站账号' : '没有识别到 AI'}</div><div class="empty-desc">你可以通过「导入登录态」批量同步或扫码添加网站；已识别的 AI 可在「AI 行」视图下直接查看。</div><button class="btn primary" data-action="open-browser-import">导入登录态</button></div>`;
     }
-    const headCells = targets.map(t => `<th><div class="col-head"><div class="col-head-top">${esc(t.name)}</div><div class="col-sub">${t.online ? '实时控制' : t.mode === 'closed' ? '离线直写' : '运行未接入'}</div></div></th>`).join('');
+    const headCells = targets.map(t => `<th><div class="col-head"><div class="col-head-top">${esc(t.name)}</div><div class="col-sub">${t.online ? '实时控制' : t.mode === 'closed' ? '离线直写' : t.mode === 'running_uncontrolled' ? (t.offlinePreferred ? '关闭后写入' : '运行未接入') : '检测中'}</div></div></th>`).join('');
     const bodyRows = sites.map(s => {
       const tds = targets.map(t => {
         const on = Boolean(d.switches[s.id]?.[t.id]);
@@ -397,21 +413,23 @@
     const d = S.data;
     const cards = d.targets.map(t => {
       const badge = t.online ? '<span class="badge green">● 实时控制已连接</span>'
-        : t.mode === 'closed' ? '<span class="badge blue">支持离线直写</span>'
-        : t.mode === 'running_uncontrolled' ? '<span class="badge orange">运行中 · 未接入实时控制</span>'
-        : '<span class="badge gray">未运行</span>';
+        : t.mode === 'closed' ? `<span class="badge blue">${t.offlinePreferred ? '独立浏览器已关闭 · 可离线写入' : '支持离线直写'}</span>`
+        : t.mode === 'running_uncontrolled' ? `<span class="badge orange">${t.offlinePreferred ? '内置浏览器运行中 · 关闭后自动写入' : '运行中 · 未接入实时控制'}</span>`
+        : '<span class="badge gray">检测中</span>';
+      const partLabel = t.partition ? t.partition : t.profileDir ? `${t.profileDir}（配置目录）` : '默认会话';
       return `<div class="info-card">
         <div class="card-head">
           ${iconStackHtml(t.iconUrl, t.iconColor, t.iconLetter)}
           <div style="flex:1;min-width:0">
             <div class="card-title">${esc(t.name)}</div>
-            <div class="card-sub">分区：${esc(t.partition || '默认会话')}</div>
+            <div class="card-sub">${t.profileDir && !t.partition ? '配置' : '分区'}：${esc(partLabel)}</div>
           </div>
           ${badge}
         </div>
+        <div style="font-size:0.76rem;color:var(--text-3);word-break:break-all;margin-bottom:4px">${esc(t.rootDir || '')}</div>
         <div style="font-size:0.78rem;color:var(--text-2)">主程序：${t.exePath ? esc(t.exePath) : '<span style="color:var(--orange)">未自动定位（离线直写仍可用）</span>'}</div>
         <div class="card-actions">
-          ${!t.online ? `<button class="btn small primary" data-action="connect-target" data-id="${esc(t.id)}">接入实时控制</button>` : `<span class="chip">实时端口 ${t.debugPort || ''}</span>`}
+          ${!t.online && !t.offlinePreferred ? `<button class="btn small primary" data-action="connect-target" data-id="${esc(t.id)}">接入实时控制</button>` : t.online ? `<span class="chip">实时端口 ${t.debugPort || ''}</span>` : '<span class="chip">独立内核 · 关闭后自动写入</span>'}
           <button class="btn small" data-action="agent-master" data-id="${esc(t.id)}" data-on="0">收回此 AI 所有开关</button>
           <button class="btn small" data-action="rename-target" data-id="${esc(t.id)}" data-label="${esc(t.name)}" data-exe="${esc(t.exePath)}">重命名 / exe</button>
           <button class="btn small ghost" data-action="ignore-target" data-id="${esc(t.id)}">忽略</button>
@@ -430,6 +448,74 @@
 
   function iosSwitchHtml(id, on) {
     return `<button class="ios-switch" role="switch" aria-checked="${on}" data-action="setting-switch" data-field="${esc(id)}"><span class="knob"></span></button>`;
+  }
+
+  function updateBoxHtml() {
+    const u = (S.data && S.data.updateInfo) || {};
+    if (u.stage) return `<div class="callout" style="margin:0">${esc(u.stage)}</div>`;
+    if (u.checking) return '<span style="color:var(--text-2)">正在向 GitHub 查询最新版本…</span>';
+    if (u.updateAvailable) {
+      const assetNote = u.hasPackageAsset
+        ? '官方便携安装包已就绪，点击右侧「一键更新」即可自动下载、校验并覆盖更新（保留全部登录态数据）。'
+        : '该 Release 暂未上传 Windows 便携安装包，请点下方链接前往 Releases 页面查看。';
+      return `<div style="color:var(--green);font-weight:600;margin-bottom:4px">发现新版本 v${esc(u.latestVersion)}（当前 v${esc(u.currentVersion || '')}）</div>
+        <div style="color:var(--text-2);margin-bottom:8px">${esc(assetNote)}</div>
+        <div><a href="${esc(u.releaseUrl || 'https://github.com/mengyuruxing/login-hub/releases/latest')}" target="_blank" rel="noreferrer">查看 Release 更新日志 ↗</a></div>`;
+    }
+    if (u.error) {
+      return `<span style="color:var(--orange)">上次检查未完成：${esc(u.error)}</span><div style="font-size:0.76rem;color:var(--text-3);margin-top:4px">若网络访问 GitHub 较慢或受限，可稍后再点「检查更新」。</div>`;
+    }
+    if (u.checkedAt) {
+      return `<span style="color:var(--green)">✓ 当前已是最新版本</span><span style="font-size:0.78rem;color:var(--text-3);margin-left:8px">检查时间 ${esc(fmtTime(u.checkedAt))}</span>`;
+    }
+    return '<span>尚未检查过更新。你可以随时点击右侧「检查更新」手动查询 GitHub Releases。</span>';
+  }
+
+  function renderUpdateBox() {
+    const box = document.getElementById('updateBox');
+    if (!box || !S.data) return;
+    box.innerHTML = updateBoxHtml();
+    const u = S.data.updateInfo || {};
+    const btnApply = document.getElementById('btnApplyUpdate');
+    if (btnApply) btnApply.style.display = (u.updateAvailable && u.hasPackageAsset) ? '' : 'none';
+    if (!btnApply && u.updateAvailable && u.hasPackageAsset && S.view === 'settings') {
+      // 让右侧出现「一键更新」按钮
+      renderSettingsPage();
+    }
+  }
+
+  function startApplyUpdateFlow(u) {
+    openModal({
+      title: `一键更新到 v${u.latestVersion} 并重启网关？`,
+      bodyHtml: `
+        <p style="color:var(--text-2);line-height:1.7">网关会自动下载官方安装包并校验 SHA-256，替换程序文件后重启后台服务，并<strong>自动关闭旧界面窗口、打开带新令牌的新窗口</strong>。</p>
+        <div class="callout" style="margin:10px 0">你的保险库（<code>vault.dpapi</code>）、插件配对令牌、已导入的网站账号、AI 开关配置和待生效队列都在 <code>data/</code> 目录中，<strong>完全不受影响</strong>；旧代码也会自动备份到 <code>data/update-backup-*</code>。</div>
+        <label class="check-line"><input type="checkbox" id="updConfirmCheck"><span>我已了解更新过程中后台会短暂重启并自动重开界面</span></label>`,
+      footHtml: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" id="applyUpdateOk">立即更新</button>`,
+      onMount: () => {
+        const okBtn = document.getElementById('applyUpdateOk');
+        okBtn.addEventListener('click', async () => {
+          if (!document.getElementById('updConfirmCheck').checked) { toast('请先勾选确认项', 'error'); return; }
+          okBtn.disabled = true;
+          okBtn.textContent = '正在下载并校验…';
+          if (S.data.updateInfo) S.data.updateInfo.stage = '正在下载官方安装包并校验 SHA-256（约 30MB，请稍候）…';
+          try {
+            const r = await api('/api/update/apply', 'POST', { confirmed: true });
+            openModal({
+              title: `正在更新到 v${r.version} 并重启`,
+              bodyHtml: `<div class="loading-state"><div class="spinner"></div><span>${esc(r.message || '网关正在重启…')}</span></div>
+                <p style="font-size:0.84rem;color:var(--text-2);margin-top:10px">旧窗口会自动关闭并弹出新的网关窗口；若几秒后没有弹出，请双击桌面的「登录态网关」图标。</p>`,
+              footHtml: '<button class="btn" data-action="close-modal">知道了</button>',
+            });
+          } catch (err) {
+            if (S.data.updateInfo) S.data.updateInfo.stage = '';
+            okBtn.disabled = false;
+            okBtn.textContent = '立即更新';
+            toast(err.message || '更新失败', 'error', 7000);
+          }
+        });
+      },
+    });
   }
 
   function renderSettingsPage() {
@@ -502,9 +588,27 @@
         </div>
       </div>
 
+      <div class="settings-group" id="updateGroup">
+        <div class="settings-group-title">版本与更新</div>
+        <div class="setting-row">
+          <div><div class="setting-label">启动时自动检查新版本</div><div class="setting-desc">仅向 GitHub API 发起只读版本查询，绝不自动下载或安装；只有你点击确认后才会下载并更新</div></div>
+          ${iosSwitchHtml('autoCheckUpdate', s.autoCheckUpdate !== false)}
+        </div>
+        <div class="setting-row" style="align-items:flex-start">
+          <div style="flex:1;min-width:0">
+            <div class="setting-label">当前版本：<span style="font-weight:600">v${esc(S.data.version || '')}</span></div>
+            <div id="updateBox" style="margin-top:8px;font-size:0.84rem;color:var(--text-2);line-height:1.6">${updateBoxHtml()}</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+            <button class="btn small" data-action="check-update" id="btnCheckUpdate">检查更新</button>
+            ${S.data.updateInfo && S.data.updateInfo.updateAvailable && S.data.updateInfo.hasPackageAsset ? `<button class="btn small primary" data-action="apply-update" id="btnApplyUpdate">一键更新到 v${esc(S.data.updateInfo.latestVersion)}</button>` : ''}
+          </div>
+        </div>
+      </div>
+
       <div class="settings-group">
         <div class="settings-group-title">开源与诊断</div>
-        <div class="setting-row"><div><div class="setting-label">完全开源 · MIT License</div><div class="setting-desc">源代码完全开放，不含任何用户数据。源码位于 D:\\AI\\开发\\login-hub。</div></div></div>
+        <div class="setting-row"><div><div class="setting-label">完全开源 · MIT License</div><div class="setting-desc">源代码完全开放，不含任何用户数据。官方仓库：<a href="https://github.com/mengyuruxing/login-hub" target="_blank" rel="noreferrer">github.com/mengyuruxing/login-hub</a></div></div></div>
         <div class="setting-row">
           <div><div class="setting-label">工具</div><div class="setting-desc">诊断报告不含任何 Cookie 值</div></div>
           <div style="display:flex;gap:8px"><button class="btn" data-action="download-diag">下载脱敏诊断报告</button><button class="btn danger-soft" data-action="shutdown-hub">停止后台服务</button></div>
@@ -1078,6 +1182,18 @@
         const target = S.data.targets.find(t => t.id === el.dataset.target);
         const st = S.data.cells[`${el.dataset.site}|${el.dataset.target}`] || {};
         const on = Boolean(S.data.switches[el.dataset.site]?.[el.dataset.target]);
+        if (target?.offlinePreferred) {
+          openModal({
+            title: `${site?.label || ''} × ${target?.name || ''}`,
+            sub: `当前开关：${on ? '开启' : '关闭'} · 状态：${st.text || '—'}`,
+            bodyHtml: `<p style="color:var(--text-2)">${esc(st.detail || '')}</p>
+              <div class="callout" style="margin-top:10px">这是该 AI 的<strong>独立内置浏览器内核</strong>（由宿主按需拉起，不使用外部调试端口）。保持开关为「开」，当你<strong>在该 AI 里关闭内置浏览器（或直接退出该 AI）</strong>后，网关会在几秒内自动完成写入。</div>`,
+            footHtml: `<button class="btn" data-action="verify-one" data-site="${esc(el.dataset.site)}" data-target="${esc(el.dataset.target)}">验证 Cookie</button>
+              <button class="btn" data-action="close-modal">关闭</button>
+              <button class="btn primary" data-action="ai-prompt" data-kind="connect-target" data-target-id="${esc(target.id)}">交给 AI 排查</button>`,
+          });
+          return;
+        }
         openModal({
           title: `${site?.label || ''} × ${target?.name || ''}`,
           sub: `当前开关：${on ? '开启' : '关闭'} · 状态：${st.text || '—'}`,
@@ -1250,6 +1366,14 @@
       if (action === 'connect-target') {
         const t = S.data.targets.find(x => x.id === el.dataset.id);
         if (!t) return;
+        if (t.offlinePreferred) {
+          openModal({
+            title: `${t.name}：独立内核浏览器说明`,
+            bodyHtml: '<p style="color:var(--text-2)">该内置浏览器由宿主 AI 通过内部通道按需启动，不支持外部带调试端口重启（强行重启宿主主程序也无法带上它的内置浏览器）。</p><div class="callout" style="margin-top:10px">正确用法：直接在「开关总览」打开需要的网站开关，开关会显示「待生效」；当你在该 AI 内<strong>关闭内置浏览器</strong>后，网关会自动完成写入。</div>',
+            footHtml: `<button class="btn" data-action="close-modal">知道了</button><button class="btn primary" data-action="ai-prompt" data-kind="connect-target" data-target-id="${esc(t.id)}">交给 AI 排查（提示词）</button>`,
+          });
+          return;
+        }
         openModal({
           title: `接入实时控制：${t.name}`,
           bodyHtml: `
@@ -1285,8 +1409,11 @@
           footHtml: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" id="rtOk">保存</button>`,
           onMount: () => {
             document.getElementById('rtOk').addEventListener('click', async () => {
-              await api(`/api/targets/${encodeURIComponent(el.dataset.id)}/rename`, 'POST', { name: $('#rtName').value, exePath: $('#rtExe').value });
-              closeModal(true); await refresh(true);
+              try {
+                await api(`/api/targets/${encodeURIComponent(el.dataset.id)}/rename`, 'POST', { name: $('#rtName').value, exePath: $('#rtExe').value });
+                closeModal(true); await refresh(true);
+                toast('已保存', 'success');
+              } catch (err) { toast(err.message || '保存失败', 'error', 6500); }
             });
           },
         });
@@ -1299,15 +1426,78 @@
       if (action === 'manual-target') {
         openModal({
           title: '手动添加 AI 浏览器目录',
-          bodyHtml: `<div class="form-field"><label>数据目录（含 Local State 与 Partitions）</label><input type="text" id="mtRoot"></div><div class="form-field"><label>名称（可选）</label><input type="text" id="mtName"></div><div class="form-field"><label>主程序 exe（可选）</label><input type="text" id="mtExe"></div>`,
-          footHtml: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" id="mtOk">添加</button>`,
+          bodyHtml: `<div class="form-field"><label>数据目录（支持 Partitions、Default / Profile、EBWebView、User Data 或直接 Cookies 所在目录）</label><input type="text" id="mtRoot" placeholder="例如 C:\\Users\\<用户名>\\AppData\\Local\\某AI\\User Data"></div><div class="form-field"><label>名称（可选，不填则自动识别）</label><input type="text" id="mtName" placeholder="例如：某AI 内置浏览器"></div><div class="form-field"><label>主程序 exe（可选）</label><input type="text" id="mtExe"></div>`,
+          footHtml: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" id="mtOk">查找并添加</button>`,
           onMount: () => {
-            document.getElementById('mtOk').addEventListener('click', async () => {
-              await api('/api/targets/manual', 'POST', { rootDir: $('#mtRoot').value, name: $('#mtName').value, exePath: $('#mtExe').value });
-              closeModal(true); await refresh(true);
+            document.getElementById('mtOk').addEventListener('click', async ev => {
+              const btn = ev.currentTarget;
+              btn.disabled = true;
+              try {
+                const payload = { rootDir: $('#mtRoot').value, name: $('#mtName').value, exePath: $('#mtExe').value };
+                const r = await api('/api/targets/manual', 'POST', payload);
+                if (r.needPick && Array.isArray(r.candidates)) {
+                  openModal({
+                    title: '该目录下有多个浏览器配置/分区',
+                    sub: '请选择该 AI 内置浏览器实际使用的那一个（也可全部添加后在开关页对比）：',
+                    wide: true,
+                    bodyHtml: r.candidates.map((c, i) => `<label class="group-item" style="cursor:pointer"><input type="radio" name="mtPick" value="${i}" ${i === 0 ? 'checked' : ''}><div style="flex:1;min-width:0"><div style="font-weight:600">${esc(c.name)}</div><div style="font-size:0.76rem;color:var(--text-3);word-break:break-all">${esc(c.cookieDb)}</div></div></label>`).join(''),
+                    footHtml: `<button class="btn" data-action="close-modal">取消</button><button class="btn" id="mtAddAll">全部添加</button><button class="btn primary" id="mtPickOk">添加所选</button>`,
+                    onMount: () => {
+                      const finish = async (extra, label) => {
+                        try {
+                          const rr = await api('/api/targets/manual', 'POST', { ...payload, ...extra });
+                          closeModal(true);
+                          await refresh(true);
+                          toast(`已添加：${label}`, 'success');
+                        } catch (e) { toast(e.message || '添加失败', 'error', 6500); }
+                      };
+                      document.getElementById('mtPickOk').addEventListener('click', () => {
+                        const sel = document.querySelector('input[name="mtPick"]:checked');
+                        const idx = sel ? Number(sel.value) : 0;
+                        const chosen = r.candidates[idx];
+                        finish({ cookieDb: chosen.cookieDb }, chosen.name);
+                      });
+                      document.getElementById('mtAddAll').addEventListener('click', () => {
+                        finish({ allCandidates: true }, `所选 ${r.candidates.length} 个配置`);
+                      });
+                    },
+                  });
+                  return;
+                }
+                closeModal(true);
+                await refresh(true);
+                toast(r.alreadyExists ? '该目录已在列表中（已为你恢复显示）' : '已添加目录', 'success');
+              } catch (err) {
+                toast(err.message || '添加失败', 'error', 7000);
+                btn.disabled = false;
+              }
             });
           },
         });
+        return;
+      }
+
+      if (action === 'check-update') {
+        S.data.updateInfo = { ...(S.data.updateInfo || {}), checking: true, error: '' };
+        renderUpdateBox();
+        const btn = document.getElementById('btnCheckUpdate');
+        if (btn) { btn.disabled = true; btn.textContent = '检查中…'; }
+        try {
+          const r = await api('/api/update/check?force=1');
+          S.data.updateInfo = r.updateInfo;
+        } catch (err) {
+          S.data.updateInfo = { ...(S.data.updateInfo || {}), checking: false, error: err.message };
+        } finally {
+          if (S.data.updateInfo) S.data.updateInfo.checking = false;
+          renderApp();
+        }
+        return;
+      }
+
+      if (action === 'apply-update') {
+        const u = S.data.updateInfo || {};
+        if (!u.updateAvailable) { toast('当前没有检测到新版本，请先点「检查更新」', 'info'); return; }
+        startApplyUpdateFlow(u);
         return;
       }
 

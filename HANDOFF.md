@@ -7,7 +7,7 @@
 ## 1. 项目概览
 
 - **项目**：登录态网关 · Login Hub（Windows 本地开源网关，MIT）。
-- **仓库**：<https://github.com/mengyuruxing/login-hub>（默认分支 `main`，版本 `1.0.0`）。
+- **仓库**：<https://github.com/mengyuruxing/login-hub>（默认分支 `main`，版本 `1.1.0`）。
 - **一句话**：像 Magpie 管理模型接口那样，用按 AI 分行的开关面板，把网站登录态按需「放入 / 取出」各个 AI 软件**自己的内置浏览器分区**，不用所有 AI 挤在同一个浏览器里。
 - **演示视频（已发布 B 站）**：<https://www.bilibili.com/video/BV1MXSYzSE7L/>（约 2 分 29 秒；演示数据全部为虚构测试 Cookie 与本地演示站点 `demo.test`，画面常驻「测试环境 · 虚构测试 Cookie」角标，B 站创作声明已勾选「含AI生成内容」）。
 - **核心特性**：官方 MV3 插件后台同步与零粘贴自动配对、按 AI 折叠行（一键开/关 + 展开多选批量）、同站多域归并与广告跟踪过滤、离线/在线双通道适配、运行中待生效队列、DPAPI 加密保险库、仅回环监听、提示词交给 AI、自动发现新 AI 且默认零授权。
@@ -17,13 +17,14 @@
 | 路径 | 作用 |
 |---|---|
 | `src/server/index.js` | HTTP 服务（仅监听 `127.0.0.1`）、路由与鉴权（UI `X-Hub-Token` + 同源校验；插件 `X-Ext-Token`） |
-| `src/server/core.js` | 业务编排：`toggle`、`setAgentAll`（单次运行时检测 + 单事务批量）、`pruneTrackers`、`consolidateVaultGroups`、从 AI 提取、自启动 |
+| `src/server/core.js` | 业务编排：`toggle`、`setAgentAll`（单次运行时检测 + 单事务批量）、`pruneTrackers`、`consolidateVaultGroups`、从 AI 提取、自启动；`pending` 通过 `PendingMap` 同步持久化到 `state.data.pending`，`init` 调 `restorePendingFromState()` 三路恢复；`refreshRuntimes` 单飞且异常保留上次状态 |
 | `src/server/lib/vault.js` | DPAPI 加密保险库 `vault.dpapi`；站点按 `rootDomain` 归并 |
 | `src/server/lib/siteCatalog.js` | 站点目录（含学习通/知网/学信网/慕课等）、`TRACKER_DOMAINS` 广告跟踪过滤、Cookie 归一化分组 |
 | `src/server/lib/sqliteStore.js` | Electron 分区 `Cookies` SQLite 离线读写（明文 / `v10` AES-256-GCM 自适应、BigInt Chromium 时间、单事务批量） |
 | `src/server/lib/adapter.js` | 双通道：在线 CDP（`Network.setCookies`/`getAllCookies`）与离线 SQLite，`applySitesBatch`/`revokeSitesBatch` |
-| `src/server/lib/processCtl.js` / `procGuard.js` | 目标 AI 进程查找/关闭/拉起；`procGuard` 保护网关自身 `ui-shell` 窗口、数据目录与服务端进程 |
-| `src/server/lib/discovery.js` | 扫描 `%APPDATA%`、MSIX 与 `extraScanRoots` 的内置浏览器分区，匹配真实 exe 图标；新目标默认零授权 |
+| `src/server/lib/updater.js` | 在线检查官方 Release（只读 GitHub API，缓存 10 分钟，PS `Invoke-RestMethod` 回退）、下载并强校验 `asset.digest`（SHA-256）、纯 Node `extractZip`（STORE/deflate、UTF-8 文件名、防 zip-slip）、`buildApplyScript`（纯 ASCII、经环境变量传路径，备份旧代码到 `data/update-backup-*`，绝不碰 `data/` 其余文件，最后调 `open-ui.ps1` 重开新窗口） |
+| `src/server/lib/processCtl.js` / `procGuard.js` | 目标 AI 进程查找/关闭/拉起（支持 `processMatchMode: "userDataOnly"` 只按配置目录匹配独立引擎）；`listProcesses` 失败沿用最近快照；`procGuard` 保护网关自身 `ui-shell` 窗口、数据目录与服务端进程 |
+| `src/server/lib/discovery.js` | 扫描 `APPDATA`（Roaming）+ `LOCALAPPDATA`（Local）+ 匹配 AI 的 MSIX 包 + 运行进程 `--user-data-dir` + `extraScanRoots`；识别 `Partitions`、`Default/Profile`、`EBWebView`、根会话四种布局；`APP_NAME_MAP`/`AI_FOLDER_RE` 放行 AI、非 AI 杂项默认进可恢复「已忽略」；`offlinePreferred` 标记独立内核（OpenCode 新 CEF）；`resolveManualTargetEntries` 供手动添加复用 |
 | `src/server/lib/browserImport.js` | 12 类内置浏览器 + 自定义浏览器；ABE 检测、只读直读、`prepareAllDirect` 批量直读 |
 | `src/server/lib/browserSetup.js` | 插件安装辅助：默认 `developer-mode`（开开发者模式、复制插件路径、打开扩展页），**不创建桌面浏览器快捷方式** |
 | `src/server/lib/autoPairPolicy.js` | 自动配对与桥接推送来源策略：`fixed-only`（默认）/`allowlist`/`any-extension`（显式选才生效）；`http(s)` 网页来源永远拒绝，push/ping 同样校验来源，预检只回显允许来源 |
@@ -31,8 +32,8 @@
 | `src/server/lib/uiWindow.js` + `scripts/open-ui.ps1` | 网关界面窗口守护（`--app=` 模式、按最新令牌重开、单实例） |
 | `extension/` | 零构建 MV3 插件：`chrome.cookies` 后台同步、自动配对、端口探测、并发同步合并、CSP 出站锁死回环；`manifest.key` 固定本地 ID |
 | `src/ui/` | 原生 HTML/CSS/JS 界面（Magpie 骨架 + 苹果风）：折叠 AI 行、一键开/关、多选批量、统一「导入登录态」三标签页、设置项 |
-| `scripts/` | `deploy.ps1`、`open-ui.ps1`、`make-icon.js`、`package-extension.js`、`integration-test.js`、`extension-e2e.js` |
-| `tests/unit.test.js` | 20 条单元测试（v10 加解密、站点归并、跟踪过滤、procGuard、aiPrompt、自动配对策略等） |
+| `scripts/` | `deploy.ps1`、`open-ui.ps1`（优先用随包 `runtime\node.exe`）、`make-icon.js`、`package-extension.js`（支持可选 deflate）、`package-app.js`（便携本体包+固定 ID 扩展包+SHA256SUMS+迁移脚本）、`update-helper.ps1` / `update-helper.cmd`（纯 ASCII 老用户一次性迁移脚本）、`integration-test.js`、`extension-e2e.js` |
+| `tests/unit.test.js` | 28 条单元测试（v10 加解密、站点归并、跟踪过滤、procGuard、aiPrompt、自动配对策略、多布局扫描降噪、`userDataOnly` 进程匹配、`DB_LOCKED` 映射、`pending` 持久化恢复、`tick` 队列保留、运行时单飞保留旧态、updater 版本/选包/解压防穿越等） |
 | `ci/github-actions.yml` | CI 模板（windows-latest + Node 24 单元与集成测试）；因 OAuth 令牌缺 `workflow` scope 暂存 `ci/`，在 GitHub 网页复制到 `.github/workflows/ci.yml` 即可启用 |
 | `assets/demo.gif` | README 演示 GIF（960px / 12fps / 9.5 秒） |
 
@@ -50,8 +51,8 @@
 
 ```powershell
 # 改代码后先跑全量测试（默认需要 Windows + Node >= 22.14，推荐 24）
-npm test                     # 20 条单元测试
-npm run test:integration     # 7 条集成测试（自带合成 Chromium SQLite 沙盒，不依赖本机预装软件）
+npm test                     # 28 条单元测试
+npm run test:integration     # 9 条集成测试（自带合成 Chromium SQLite 沙盒与 HTTP 接口测试，不依赖本机预装软件）
 npm run test:extension       # 8 条真插件 E2E（隔离临时 Edge、隔离端口，不碰生产环境）
 
 # 部署到本机（保留 data/ 保险库）
@@ -59,17 +60,27 @@ npm run deploy
 
 # 生成商店扩展 ZIP（输出 output/release/，自动剥离 manifest.key）
 npm run package:ext
+
+# 生成网关 Windows 便携包（内置 runtime/node.exe，保留固定 key 的本地扩展包、SHA256SUMS 与 Update-LoginHub 迁移脚本）
+npm run package:app
 ```
 
 - **检查社区提交**：GitHub API 查看 `issues?state=all`、`pulls?state=all`、`notifications`；本机若 TLS 被拦截，Node 24 可加 `--use-system-ca`。
-- **发布新版本**：更新 `package.json` 版本号与 `CHANGELOG.md` → 三套测试 → `npm run package:ext` → `git add` 指定文件并确认不含 `data/`、`output/` → commit → `git tag vX.Y.Z` → push `main` 与 tag → GitHub Release 上传新版插件 ZIP 等资产。
+- **发布新版本**：更新 `package.json` 与 `extension/manifest.json` 版本号（`manifest.json` 必须 UTF-8 无 BOM、不动 `key`）并更新 `CHANGELOG.md` → 三套测试全过 → `npm run package:app` 和 `npm run package:ext` → `git add` 指定文件并确认不含 `data/`、`output/` → commit → 开 PR（附 AI 初审记录）→ 主管合并后打 `git tag vX.Y.Z` 并 push tag（若 `git push` 直连超时，可用 `api.github.com` Git Data API 上传 blob/tree/commit/ref，GitHub Release 资产下载走 `releases/assets/<id>` + `Accept: application/octet-stream` 最稳）。
+  - **GitHub Release 必须上传的资产文件名（更新器按名字匹配，切勿改名）**：
+    1. `login-hub-windows-x64-vX.Y.Z.zip`（**一键更新与迁移脚本必需**；网关本体便携包）
+    2. `SHA256SUMS.txt`（SHA-256 清单）
+    3. `Update-LoginHub.cmd` 与 `Update-LoginHub.ps1`（给老版本用户最后手动迁移用）
+    4. `login-hub-extension-local-fixed-id-vX.Y.Z.zip`（保留固定 `key` 的本地加载插件包，默认 `fixed-only` 可直接配对）
+    5. `login-hub-extension-chromium-vX.Y.Z.zip`、`login-hub-extension-firefox-vX.Y.Z.zip`（商店上架包，已剥离 `key`，发布说明里提醒本地加载请用前一种或源码 `extension/`）
+  - **编码红线提醒**：`scripts/update-helper.ps1`、`scripts/update-helper.cmd`、`scripts/open-ui.ps1` 必须保持**纯 ASCII 无 BOM**（路径与中文快捷方式名用 Base64 UTF-8 解码或环境变量传入）；`scripts/deploy.ps1` 含中文路径必须保持 **UTF-8 带 BOM**；改完含中文 `.ps1` 后建议用 `[System.Management.Automation.Language.Parser]::ParseFile` 验证语法。
 - **上架官方扩展商店（可选）**：用 `output/release/` 的 Chromium ZIP 提 Edge Add-ons / Chrome Web Store，Firefox ZIP 提 AMO。注意 `cookies` + `<all_urls>` 审核较严，可能需把 `host_permissions` 收窄到常用网站白名单并在 README 说明；商店版扩展 ID 不同，需在设置中把扩展 ID 加入 `allowlist`（`fixed-only` 为默认策略，不在其中）。
 
 ## 5. 已知限制与 Backlog
 
 - 仅支持 Windows 10/11（DPAPI 与 PowerShell 进程控制为 Windows 实现；`v10` AES-GCM、CDP、SQLite 逻辑跨平台，可移植）。
 - Chrome 137+ 等浏览器首次装插件需在扩展页手动点一次「加载已解压的扩展程序」（可生成提示词交给本地 AI 代做）；上架商店后可一键安装。
-- 目标 AI 运行中且未接入实时控制端口时，网关不强行重启，开关进入「待生效」队列，目标关闭后自动离线写入；接入 CDP 受启动器是否转发 `--remote-debugging-port` 影响。
+- 目标 AI 运行中且未接入实时控制端口（或 Cookie DB 被独占锁 `DB_LOCKED`）时，网关不强行重启，开关进入「待生效」队列（持久化在 `state.json`，重启不丢），目标关闭后自动离线写入；接入 CDP 受启动器是否转发 `--remote-debugging-port` 影响。独立内核目标（如新版 OpenCode 的 `opencode-browser-engine.exe`）标记 `offlinePreferred`，不开放外部调试端口重启，走「关闭内置浏览器后自动写入」；若用户只用 OpenCode CLI 命令行而未用桌面端内置浏览器，CLI 本身不产生 Chromium Cookie SQLite，不会扫出浏览器库属正常边界。
 - 广告跟踪过滤为内置静态清单 `TRACKER_DOMAINS`，站点目录可继续扩充。
 - 宣传片 Movie/视频工程（HyperFrames、配音脚本、分镜、素材）体积较大，不随本仓库分发；如需公开可另建仓库或使用 Git LFS。
 - 可选后续：把 `ci/github-actions.yml` 复制到 `.github/workflows/ci.yml` 启用网页 CI（需要 `workflow` 权限的令牌或在 GitHub 网页操作）；上架官方扩展商店。

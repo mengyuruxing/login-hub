@@ -3,11 +3,36 @@ const { DatabaseSync } = require('node:sqlite');
 const { encryptV10, decryptV10, nowChromeTime, toChromeTime } = require('./cryptoV10');
 const { normalizeCookie } = require('./siteCatalog');
 
+function isLockError(err) {
+  const msg = String(err?.message || err || '');
+  return err?.code === 'DB_LOCKED' || err?.code === 'EBUSY' || err?.code === 'EPERM'
+    || err?.errcode === 5 || err?.errcode === 6
+    || /database is locked|database table is locked|SQLITE_BUSY|unable to open database file|resource busy or locked|sharing violation/i.test(msg);
+}
+
+function toDbLockedError(err) {
+  if (isLockError(err)) {
+    const e = new Error('Cookie 数据库正被目标进程独占占用（关闭该 AI 或对应内置浏览器后自动写入）');
+    e.code = 'DB_LOCKED';
+    e.cause = err;
+    return e;
+  }
+  return err;
+}
+
 function open(file, writable = false) {
   if (!fs.existsSync(file)) throw new Error(`Cookie 数据库不存在: ${file}`);
-  const db = new DatabaseSync(file, { readOnly: !writable });
-  db.exec('PRAGMA busy_timeout = 3000');
-  return db;
+  try {
+    // Windows 下部分 AI（ZCode、WorkBuddy 默认会话等）运行时对 Cookies 加独占文件锁，
+    // 打开即抛 EBUSY / unable to open database file；统一转 DB_LOCKED 供上层进入待生效队列。
+    const fd = fs.openSync(file, writable ? 'r+' : 'r');
+    fs.closeSync(fd);
+    const db = new DatabaseSync(file, { readOnly: !writable });
+    db.exec('PRAGMA busy_timeout = 3000');
+    return db;
+  } catch (err) {
+    throw toDbLockedError(err);
+  }
 }
 
 function domainSummary(cookieDb) {
@@ -107,28 +132,32 @@ function applyOffline(cookieDb, cookies, aesKey = null) {
   const db = open(cookieDb, true);
   const appliedKeys = [];
   try {
-    const colDefs = db.prepare('PRAGMA table_info(cookies)').all();
-    const { useV10 } = inspectFormat(db);
-    if (useV10 && !aesKey) throw new Error('该 AI 的分区使用 v10 加密 Cookie，但未能解出密钥');
-    const insertStmts = new Map();
-    const del = db.prepare('DELETE FROM cookies WHERE host_key = ? AND name = ? AND path = ?');
-    db.exec('BEGIN IMMEDIATE');
     try {
-      for (const c of normalized) {
-        del.run(c.domain, c.name, c.path || '/');
-        const blob = useV10 ? encryptV10(c.value, aesKey) : Buffer.alloc(0);
-        const { cols, vals } = buildRowValues(colDefs, c, blob, useV10);
-        const sql = `INSERT INTO cookies (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`;
-        if (!insertStmts.has(sql)) insertStmts.set(sql, db.prepare(sql));
-        insertStmts.get(sql).run(...vals);
-        appliedKeys.push({ name: c.name, domain: c.domain, path: c.path || '/' });
+      const colDefs = db.prepare('PRAGMA table_info(cookies)').all();
+      const { useV10 } = inspectFormat(db);
+      if (useV10 && !aesKey) throw new Error('该 AI 的分区使用 v10 加密 Cookie，但未能解出密钥');
+      const insertStmts = new Map();
+      const del = db.prepare('DELETE FROM cookies WHERE host_key = ? AND name = ? AND path = ?');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const c of normalized) {
+          del.run(c.domain, c.name, c.path || '/');
+          const blob = useV10 ? encryptV10(c.value, aesKey) : Buffer.alloc(0);
+          const { cols, vals } = buildRowValues(colDefs, c, blob, useV10);
+          const sql = `INSERT INTO cookies (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`;
+          if (!insertStmts.has(sql)) insertStmts.set(sql, db.prepare(sql));
+          insertStmts.get(sql).run(...vals);
+          appliedKeys.push({ name: c.name, domain: c.domain, path: c.path || '/' });
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch {}
+        throw e;
       }
-      db.exec('COMMIT');
+      return { appliedCount: appliedKeys.length, appliedKeys, mode: 'offline' };
     } catch (e) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw e;
+      throw toDbLockedError(e);
     }
-    return { appliedCount: appliedKeys.length, appliedKeys, mode: 'offline' };
   } finally {
     db.close();
   }
@@ -138,19 +167,23 @@ function revokeOffline(cookieDb, keyTuples) {
   const db = open(cookieDb, true);
   let removed = 0;
   try {
-    const del = db.prepare('DELETE FROM cookies WHERE host_key = ? AND name = ? AND path = ?');
-    db.exec('BEGIN IMMEDIATE');
     try {
-      for (const t of keyTuples) {
-        const info = del.run(t.domain, t.name, t.path || '/');
-        removed += Number(info.changes || 0);
+      const del = db.prepare('DELETE FROM cookies WHERE host_key = ? AND name = ? AND path = ?');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const t of keyTuples) {
+          const info = del.run(t.domain, t.name, t.path || '/');
+          removed += Number(info.changes || 0);
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch {}
+        throw e;
       }
-      db.exec('COMMIT');
+      return { removedCount: removed, mode: 'offline' };
     } catch (e) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw e;
+      throw toDbLockedError(e);
     }
-    return { removedCount: removed, mode: 'offline' };
   } finally {
     db.close();
   }
@@ -196,4 +229,4 @@ function readAllCookiesPlain(cookieDb, aesKey = null) {
   }
 }
 
-module.exports = { domainSummary, sampleDomains, applyOffline, revokeOffline, countKeysPresentOffline, readAllCookiesPlain };
+module.exports = { domainSummary, sampleDomains, applyOffline, revokeOffline, countKeysPresentOffline, readAllCookiesPlain, isLockError };

@@ -1,12 +1,13 @@
 const { spawn } = require('node:child_process');
 
-function runPowerShell(script, { timeoutMs = 25000 } = {}) {
+function runPowerShell(script, { timeoutMs = 25000, env = null } = {}) {
   return new Promise((resolve, reject) => {
     const full = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\r\n$OutputEncoding = [System.Text.Encoding]::UTF8\r\n$ErrorActionPreference = 'Stop'\r\n${script}`;
     const encoded = Buffer.from(full, 'utf16le').toString('base64');
     const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      env: env ? { ...process.env, ...env } : process.env,
     });
     let out = '';
     let err = '';

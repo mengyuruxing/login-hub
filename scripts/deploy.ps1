@@ -21,10 +21,12 @@ if (Test-Path -LiteralPath $runtimeFile) {
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $InstallDir 'data') -Force | Out-Null
 
-foreach ($dir in @('src', 'scripts')) {
+foreach ($dir in @('src', 'scripts', 'runtime')) {
   $dst = Join-Path $InstallDir $dir
+  $srcDir = Join-Path $root $dir
+  if (-not (Test-Path -LiteralPath $srcDir)) { continue }
   if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
-  Copy-Item -LiteralPath (Join-Path $root $dir) -Destination $dst -Recurse -Force
+  Copy-Item -LiteralPath $srcDir -Destination $dst -Recurse -Force
 }
 foreach ($dir in @('extension')) {
   $srcDir = Join-Path $root $dir
@@ -34,7 +36,7 @@ foreach ($dir in @('extension')) {
     Copy-Item -Path (Join-Path $srcDir '*') -Destination $dstDir -Recurse -Force
   }
 }
-foreach ($f in @('package.json', 'LICENSE', 'README.md', '登录态网关.vbs', '后台运行.vbs', 'assets')) {
+foreach ($f in @('package.json', 'LICENSE', 'README.md', 'CHANGELOG.md', '登录态网关.vbs', '后台运行.vbs', 'assets')) {
   $src = Join-Path $root $f
   if (Test-Path -LiteralPath $src) {
     $dst = Join-Path $InstallDir $f
