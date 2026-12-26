@@ -400,20 +400,72 @@ class LoginHubCore {
     return { mode: 'unknown', label: '检测中', running: false, online: false };
   }
 
+  // 给分组内候选分区打分：优先有已开启开关的、用户偏好的浏览器分区，其次有 Cookie / 正被占用的库；空默认会话靠后
+  _variantScore(t) {
+    const swCount = Object.entries(this.state.data.switches).filter(([sid, m]) => m && m[t.id] && this.vault.getInternal(sid)).length;
+    let score = 0;
+    if (swCount > 0) score += 10000 + Math.min(swCount, 999);
+    if (t.preferredPart && t.partition === t.preferredPart) score += 5000;
+    if (t.partition && /browser/i.test(t.partition)) score += 60; // 通用内置浏览器分区优先于普通 Default 配置
+    if (t.cookieCount === null || t.cookieCount === undefined) score += 200; // 独占锁：正被 AI 使用
+    else if (t.cookieCount > 0) score += 100 + Math.min(t.cookieCount, 500);
+    else score -= 50; // 0 条 Cookie 的空壳默认会话
+    if (t.offlinePreferred) score -= 150; // 独立引擎默认不抢主浏览器分区的位置，但在下拉框可见
+    if (t.isRootSession) score -= 30;
+    return score;
+  }
+
   snapshot() {
-    const targets = this.state.visibleTargets().map(t => {
-      const rt = this.targetRuntime(t);
-      return {
-        id: t.id, name: t.name, partition: t.partition, profileDir: t.profileDir || '', folderName: t.folderName || '', exePath: t.exePath || '',
-        iconUrl: `/icons/${t.id}.png`,
-        iconColor: colorFromString(t.name), iconLetter: (t.name || 'A').replace(/[（(].*/, '').slice(0, 1),
-        rootDir: t.rootDir, debugPort: t.debugPort || null, ignored: t.ignored, custom: Boolean(t.custom),
-        offlinePreferred: Boolean(t.offlinePreferred),
+    const vis = this.state.visibleTargets();
+    const rtMap = new Map();
+    for (const t of vis) rtMap.set(t.id, this.targetRuntime(t));
+    const swCountOf = t => Object.entries(this.state.data.switches).filter(([sid, m]) => m && m[t.id] && this.vault.getInternal(sid)).length;
+    const groups = new Map();
+    for (const t of vis) {
+      const gk = t.groupKey || ('solo:' + t.id);
+      if (!groups.has(gk)) groups.set(gk, []);
+      groups.get(gk).push(t);
+    }
+    const selMap = this.state.data.groupSelections || {};
+    const customNames = this.state.data.groupCustomNames || {};
+    const targets = [];
+    for (const [gk, members] of groups.entries()) {
+      const sorted = [...members].sort((a, b) => (this._variantScore(b) - this._variantScore(a)) || String(a.name).localeCompare(String(b.name), 'zh-CN'));
+      const chosen = sorted.find(m => m.id === selMap[gk]) || sorted[0];
+      const rt = rtMap.get(chosen.id) || this.targetRuntime(chosen);
+      const groupName = customNames[gk] || chosen.groupName || chosen.name;
+      const variants = sorted.map(v => ({
+        id: v.id,
+        label: v.variantLabel || v.partition || (v.isRootSession ? '默认会话' : '内置浏览器'),
+        mode: (rtMap.get(v.id) || {}).mode || 'unknown',
+        online: Boolean((rtMap.get(v.id) || {}).online),
+        offlinePreferred: Boolean(v.offlinePreferred),
+        cookieCount: v.cookieCount,
+        switchesEnabledCount: swCountOf(v),
+        rootDir: v.rootDir,
+        partition: v.partition || '',
+        profileDir: v.profileDir || '',
+      }));
+      targets.push({
+        id: chosen.id,
+        name: groupName,
+        groupKey: gk,
+        groupName,
+        variantCount: variants.length,
+        variants,
+        otherVariantsSwitches: variants.filter(v => v.id !== chosen.id).reduce((sum, v) => sum + v.switchesEnabledCount, 0),
+        groupFolders: [...new Set(members.map(m => m.folderName).filter(Boolean))],
+        partition: chosen.partition, profileDir: chosen.profileDir || '', folderName: chosen.folderName || '', exePath: chosen.exePath || '',
+        iconUrl: `/icons/${chosen.id}.png`,
+        iconColor: colorFromString(groupName), iconLetter: (groupName || 'A').replace(/[（(].*/, '').slice(0, 1),
+        rootDir: chosen.rootDir, debugPort: chosen.debugPort || null, ignored: chosen.ignored, custom: Boolean(chosen.custom),
+        offlinePreferred: Boolean(chosen.offlinePreferred),
         mode: rt.mode, modeLabel: rt.label, running: rt.running, online: rt.online,
-        switchesEnabledCount: Object.entries(this.state.data.switches).filter(([sid, m]) => m && m[t.id] && this.vault.getInternal(sid)).length,
-      };
-    });
-    const ignoredTargets = this.state.ignoredTargets().map(t => ({ id: t.id, name: t.name, partition: t.partition, rootDir: t.rootDir, exePath: t.exePath || '' }));
+        switchesEnabledCount: swCountOf(chosen),
+      });
+    }
+    targets.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    const ignoredTargets = this.state.ignoredTargets().map(t => ({ id: t.id, name: t.name, groupName: t.groupName || '', variantLabel: t.variantLabel || t.partition || '默认会话', folderName: t.folderName || '', partition: t.partition, rootDir: t.rootDir, exePath: t.exePath || '' }));
     return {
       ok: true,
       version: PKG_VERSION,
@@ -710,7 +762,7 @@ class LoginHubCore {
 
   async setGlobalAll(on) {
     let ok = 0, pending = 0;
-    for (const t of this.state.visibleTargets()) {
+    for (const t of this.snapshot().targets) {
       if (on) {
         const r = await this.setAgentAll(t.id, true);
         ok += r.okCount; pending += r.pendingCount;

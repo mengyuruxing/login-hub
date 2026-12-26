@@ -274,6 +274,28 @@ async function testHttpApi() {
       body: JSON.stringify({ rootDir: path.join(TMP, 'definitely-missing-dir-xyz') }),
     });
     log('手动添加目录兼容 Default 布局（无 Partitions）且错误路径返回可读错误', manualRes.status === 200 && manualJson.ok === true && Boolean(manualJson.id) && manualVisible && manualBad.status === 400, { status: manualRes.status, id: manualJson.id, needPick: Boolean(manualJson.needPick), manualVisible, badStatus: manualBad.status });
+
+    // 同一 AI 的多个浏览器分区合并为一行，select-variant 可切换当前分区且受令牌鉴权保护
+    const fakeRoot = path.join(TMP, 'group-fake-root');
+    fs.mkdirSync(path.join(fakeRoot, 'ZCode', 'session', 'Partitions', 'zcode-embedded-browser', 'Network'), { recursive: true });
+    fs.mkdirSync(path.join(fakeRoot, 'ZCode', 'session', 'Network'), { recursive: true });
+    fs.copyFileSync(path.join(manualUd, 'Local State'), path.join(fakeRoot, 'ZCode', 'session', 'Local State'));
+    fs.copyFileSync(path.join(manualUd, 'Default', 'Network', 'Cookies'), path.join(fakeRoot, 'ZCode', 'session', 'Partitions', 'zcode-embedded-browser', 'Network', 'Cookies'));
+    fs.copyFileSync(path.join(manualUd, 'Default', 'Network', 'Cookies'), path.join(fakeRoot, 'ZCode', 'session', 'Network', 'Cookies'));
+    await fetch(`http://127.0.0.1:${rt.port}/api/settings`, { method: 'POST', headers: { 'X-Hub-Token': rt.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ extraScanRoots: [path.join(fakeRoot, 'ZCode')] }) });
+    await fetch(`http://127.0.0.1:${rt.port}/api/scan`, { method: 'POST', headers: { 'X-Hub-Token': rt.token, 'Content-Type': 'application/json' }, body: '{}' });
+    const stGrouped = await (await fetch(`http://127.0.0.1:${rt.port}/api/state`, { headers: { 'X-Hub-Token': rt.token } })).json();
+    const zcRows = stGrouped.targets.filter(t => t.groupKey === 'zcode');
+    const zcVariants = zcRows[0]?.variants || [];
+    const otherVar = zcVariants.find(v => v.id !== zcRows[0]?.id);
+    let selJson = null, stAfterSel = null;
+    if (otherVar) {
+      const rSel = await fetch(`http://127.0.0.1:${rt.port}/api/targets/select-variant`, { method: 'POST', headers: { 'X-Hub-Token': rt.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ groupKey: 'zcode', targetId: otherVar.id }) });
+      selJson = await rSel.json();
+      stAfterSel = await (await fetch(`http://127.0.0.1:${rt.port}/api/state`, { headers: { 'X-Hub-Token': rt.token } })).json();
+    }
+    const selUnauth = await fetch(`http://127.0.0.1:${rt.port}/api/targets/select-variant`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groupKey: 'zcode', targetId: 'x' }) });
+    log('同一 AI 多分区聚合为一行展示，切换分区接口切换行绑定目标且受鉴权保护', zcRows.length === 1 && zcVariants.length >= 2 && Boolean(selJson && selJson.ok) && stAfterSel.targets.find(t => t.groupKey === 'zcode')?.id === otherVar?.id && selUnauth.status === 401, { zcRows: zcRows.length, variantCount: zcVariants.length, activeAfter: stAfterSel?.targets?.find(t => t.groupKey === 'zcode')?.id, selUnauth: selUnauth.status });
     await fetch(`http://127.0.0.1:${rt.port}/api/shutdown`, { method: 'POST', headers: { 'X-Hub-Token': rt.token } }).catch(() => {});
   } finally {
     setTimeout(() => { try { child.kill(); } catch {} }, 1000);
