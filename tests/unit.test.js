@@ -979,6 +979,82 @@ test("generic discovery reads real ASAR package.json and auto-discovers unknown 
   }
 });
 
+test("non-standard AI data locations: home dot dirs, WorkBuddy partition filter, portable exe-adjacent data and ProgramData are auto-discovered", async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { scanTargets, __clearDiscoveryCaches } = require('../src/server/lib/discovery');
+  const tmp = makeTempDir('lh-nonstandard-');
+  __clearDiscoveryCaches();
+  try {
+    const roaming = path.join(tmp, 'Roaming');
+    const local = path.join(tmp, 'Local');
+    const home = path.join(tmp, 'Home');
+    const programData = path.join(tmp, 'ProgramData');
+    const programs = path.join(tmp, 'Programs');
+    for (const d of [roaming, local, home, programData, programs]) fs.mkdirSync(d, { recursive: true });
+
+    // WorkBuddy 非 Roaming 数据目录：~/.workbuddy/app/session；只保留内置浏览器分区，账号级 webview 被过滤
+    makeProfileTree(path.join(home, '.workbuddy', 'app', 'session'), [
+      'Partitions/agent-browser-preview-webview/Network/Cookies',
+      'Partitions/account-webview/Network/Cookies',
+    ]);
+    // 任意陌生 AI 的非标准 home 隐藏目录（不在 APP_NAME_MAP）
+    makeProfileTree(path.join(home, '.lumen-ai', 'app', 'session'), ['Network/Cookies', 'Default/Network/Cookies']);
+    // 非隐藏但名称带 AI 证据的 home 目录 + ~/.config 下子目录
+    makeProfileTree(path.join(home, 'StellarAI'), ['Default/Network/Cookies']);
+    makeProfileTree(path.join(home, '.config', 'Flux AI', 'data', 'session'), ['Default/Network/Cookies']);
+    // 便携版：exe 同目录 data/ 下放 Chromium 数据（不依赖 APP_NAME_MAP，名称/自报元数据带 AI 证据）
+    const portableDir = path.join(programs, 'NovaAI');
+    fs.mkdirSync(path.join(portableDir, 'resources', 'app'), { recursive: true });
+    fs.writeFileSync(path.join(portableDir, 'NovaAI.exe'), 'MZ fake portable exe');
+    fs.writeFileSync(path.join(portableDir, 'resources', 'app', 'package.json'), JSON.stringify({ name: 'novaai-desktop', productName: 'NovaAI', description: 'NovaAI desktop assistant' }));
+    makeProfileTree(path.join(portableDir, 'data'), ['Network/Cookies']);
+    // ProgramData 下 AI 应用数据
+    makeProfileTree(path.join(programData, 'QuasarAI'), ['Default/Network/Cookies']);
+    // 非 AI 隐藏目录应进入已忽略而非首页
+    makeProfileTree(path.join(home, '.random-cache-app'), ['Default/Network/Cookies']);
+    // 只有分区 Cookie 布局、没有 Local State 的 CEF 目录也应被发现
+    makeCookiesDb(path.join(home, '.cobalt-ai', 'Partitions', 'cobalt-browser', 'Network', 'Cookies'));
+
+    const state = {
+      data: { targets: {}, customTargets: [], settings: {} },
+      async saveConfig() {},
+    };
+    const all = await scanTargets(state, {
+      appData: roaming, localAppData: local, packagesRoot: null, shortcuts: [], skipProcessRoots: true,
+      programsRoots: [programs], includeUninstall: false, scanInstallDirs: true,
+      homeDir: home, programData,
+    });
+    const visible = all.filter(t => !t.ignored);
+    const findDb = suffix => all.find(t => t.cookieDb.toLowerCase().endsWith(suffix.toLowerCase()));
+    const visibleDb = suffix => visible.find(t => t.cookieDb.toLowerCase().endsWith(suffix.toLowerCase()));
+
+    const wb = visibleDb('Partitions\\agent-browser-preview-webview\\Network\\Cookies');
+    assert.ok(wb, 'WorkBuddy ~/.workbuddy/app/session built-in browser partition should be discovered and visible');
+    assert.equal(wb.groupName, 'WorkBuddy');
+    assert.equal(wb.groupKey, 'workbuddy');
+    assert.equal(findDb('Partitions\\account-webview\\Network\\Cookies'), undefined, 'WorkBuddy account-level webview partition must be filtered out');
+
+    const nova = visibleDb('.lumen-ai\\app\\session\\Default\\Network\\Cookies');
+    assert.ok(nova, 'unknown AI in home dot directory should be discovered');
+    assert.equal(nova.groupName, 'Lumen Ai');
+    assert.equal(new Set(visible.filter(t => t.appDir.toLowerCase().includes('.lumen-ai')).map(t => t.groupKey)).size, 1, 'partitions of one unknown AI merge into one group');
+    assert.ok(visibleDb('.config\\Flux AI\\data\\session\\Default\\Network\\Cookies'), 'unknown AI under ~/.config should be discovered');
+    assert.ok(visibleDb('StellarAI\\Default\\Network\\Cookies'), 'AI-named home directory should be discovered');
+    assert.ok(visibleDb('NovaAI\\data\\Network\\Cookies'), 'portable exe-adjacent data directory should be discovered');
+    assert.ok(visibleDb('QuasarAI\\Default\\Network\\Cookies'), 'ProgramData AI data should be discovered');
+    assert.ok(visibleDb('.cobalt-ai\\Partitions\\cobalt-browser\\Network\\Cookies'), 'CEF partition without Local State should be discovered');
+
+    const random = findDb('.random-cache-app\\Default\\Network\\Cookies');
+    assert.ok(random, 'non-AI hidden dir may be scanned as ignored candidate');
+    assert.equal(random.ignored, true, 'non-AI hidden dir stays ignored');
+    assert.ok(!visible.some(t => t.cookieDb.toLowerCase().includes('.random-cache-app')));
+  } finally {
+    __clearDiscoveryCaches();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("generic AI scoring keeps word boundaries tight and handles camel/standalone AI tokens", () => {
   const { scoreAiEvidence } = require('../src/server/lib/discovery');
   for (const s of ['email-client', 'detail-viewer', 'main', 'THAI', 'openapi-tools', 'magpie', 'app.mangodisk.desktop', 'plumedrive']) {

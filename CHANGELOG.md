@@ -2,6 +2,28 @@
 
 本项目遵循语义化版本（Semantic Versioning）思路记录公开变更。
 
+## [1.1.3] - 2026-12-26
+
+### 核心升级：面向「别人电脑上的陌生 AI」补全通用发现（不再只覆盖本机已装软件）
+
+- **非标准数据目录通用扫描**：
+  - 扫描用户主目录隐藏配置目录（`~/.workbuddy`、`~/.config/<app>`、`~/.local/share/<app>`、`~/.cache/<app>` 等）及名称自带 AI 证据的非隐藏 home 目录；
+  - 扫描 `%ProgramData%\<App>` 下的 Chromium 数据；
+  - 扫描便携版 / 绿色版 exe 同目录及 `data`/`userdata`/`user-data`/`profile`/`resources\data` 子目录中的浏览器数据；
+  - 支持没有 `Local State` 的纯分区 CEF/WebView 布局（`Partitions\*\Network\Cookies`、`Default\Network\Cookies`）。
+  - 通用目录层级回溯：`.workbuddy/app/session`、`<App>/data/session` 等嵌套容器不再被误命名成 `app` / `data` / `session`。
+- **WorkBuddy**：支持非 Roaming 的 `~/.workbuddy/app/session` 数据目录，仅把 `agent-browser-preview-webview` 识别为内置浏览器分区（过滤账号级 webview）；`CodeBuddy CN` 与独立 `WorkBuddy` 仍分组隔离。
+- **进程参数与 PE 描述**：`--profile-dir` / `--data-dir` 也纳入运行进程用户数据候选；PE `FileDescription` 参与 AI 特征打分，提高无 `package.json` 的原生 / CEF 应用识别率。
+- **插件 E2E 测试隔离**：等待 Service Worker 启动自动配对落盘后再切换隔离测试端口，降低误连本机真实网关（默认 18765）的竞态风险。
+- 保留 v1.1.2 的通用自报身份 + 打分 + 并查集归组：未命中的目录仍进入「已忽略」可一键恢复，`extraScanRoots` / 手动添加始终强制可见。
+- 感谢社区 PR #2 / #3（@wsye5）提供的 WorkBuddy 非 Roaming 路径与插件 E2E 隔离思路；本版本在 v1.1.2 新发现引擎上通用化实现，未直接合并旧分支。
+
+### 验证记录（v1.1.3）
+
+- 本机 Windows 11 x64：`npm test` 34/34（新增 1 条非标准目录测试：home 隐藏目录、`~/.config`、非隐藏 AI 名称 home 目录、便携 exe 旁 `data`、ProgramData、无 `Local State` CEF、WorkBuddy 分区过滤与非 AI 隐藏目录忽略）；`npm run test:integration` 10/10；`npm run test:extension` 8/8。
+- 真实本机只读干跑（state 复制到临时目录，不写真实 data）：首页仍为 11 组真实 AI、无新增杂项上首页；Capy 额外扫到 home `.capy` 下的 2 个浏览器配置分区；扫描耗时约 2.8 秒。
+- 未覆盖：Windows 10、其他机器 / 账户、macOS/Linux；未在真实安装 WorkBuddy 或其他陌生 AI 的机器上逐项验证，非标准路径识别基于规则、合成目录测试与本机真实样例；未对所有第三方 AI 软件逐一验证。
+
 ## [1.1.2] - 2026-12-26
 
 ### 核心升级：通用规则驱动的 AI 自动发现（不再靠「点名名单」才能识别）

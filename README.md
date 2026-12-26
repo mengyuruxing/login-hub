@@ -167,7 +167,7 @@ login-hub/
 
 ## 开源说明
 
-仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。测试规模：33 条单元测试 + 10 条自包含集成测试 + 8 条真插件 E2E。
+仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。测试规模：34 条单元测试 + 10 条自包含集成测试 + 8 条真插件 E2E。
 
 - **贡献与治理（主管负责制）**：任何改动请走分支 + Pull Request；合并前必须经过 **AI 初审 + 主管 @mengyuruxing 本人批准**（`main` 已开启分支保护，禁止直接推送/强推），详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 PR 模板。
 - **接手维护**请看 **[HANDOFF.md](HANDOFF.md)**（代码地图、安全红线、发布流程、治理规则、已知限制与 Backlog）。
