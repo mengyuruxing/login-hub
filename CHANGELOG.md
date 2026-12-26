@@ -25,7 +25,8 @@
 ### 验证记录（v1.1.2）
 
 - 本机 Windows 11 x64：`npm test` 33/33、`npm run test:integration` 10/10、`npm run test:extension` 8/8；`npm run deploy` 后 `/api/health` 报 `1.1.2`。
-- 本机真实 `data/`：部署前后 `vault.dpapi` 与 `ext-token.dpapi` 的 SHA-256 一致；已开启开关 130 个与 pending 65 条保持；首页实际显示 11 行真实 AI，WorkBuddy 误标、杂项与网盘均为 0 行。
+- 本机真实 `data/`（部署当时）：`vault.dpapi` 与 `ext-token.dpapi` 的 SHA-256 一致；已开启开关 130 个与 pending 65 条保持；首页实际显示 11 行真实 AI，WorkBuddy 误标、杂项与网盘均为 0 行。
+- 2026-12-26 后续只读复核：`state.json` 可解析，`switchesOn=130` 仍保留；`pending` 为 2（原 65 条待生效操作已随目标关闭自动应用并转入 applied/cellStatus，不是丢失）；`vault.dpapi` 可正常解密，当前为 80 个站点 / 549 条 Cookie；`vault.dpapi` 哈希在部署后因站点分组规范化 / 自动同步发生变化，`ext-token.dpapi` 未变。以上计数来自本机当时数据，不代表其他机器。
 - 隔离临时安装目录：从公开 Release `v1.1.1` 经内置更新到 `v1.1.2` 的 E2E 通过；更新后新版本健康、DPAPI 保险库可解密且内容保留、设置/开关/pending 保留、`data/update-backup-*` 创建。更新后 `state.json` 因重新扫描本机软件新增 target，属于正常状态变化，不是数据丢失。
 - 未覆盖：Windows 10、Windows 11 其他机器、其他 Windows 用户账户、macOS/Linux；未对 GitHub API 限流、无网络、代理/企业证书拦截等异常网络逐项验证；通用发现引擎只以本机真实样例（含 Strata）与规则测试验证，未对市面上所有 AI 软件逐一验证。
 
