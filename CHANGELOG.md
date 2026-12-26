@@ -13,7 +13,7 @@
 ### 验证记录（v1.1.7）
 
 - 本机 Windows 11 x64：`npm test` 44/44（新增 PowerShell 真实执行状态写入单测）、`npm run test:integration` 10/10、`npm run test:extension` 8/8。
-- 真实公网一键更新 E2E（v1.1.7 代码 + `package.json` 临时标为 1.1.3 → 公网最新 v1.1.7）：结果见下方补充记录。
+- 真实公网一键更新 E2E（隔离临时安装目录，v1.1.7 代码 + `package.json` 临时标为 1.1.3 模拟旧版 → 公网最新 v1.1.7）：**通过**——`/api/update/check?force=1` 命中 v1.1.7（来源 GitHub 官方接口，`assetDigestTrusted=true`）；`apply` 耗时 61.6 秒返回 HTTP 200，`mirrorUsed=gh-proxy.com`（源 1 `ghproxy.net` 实测约 0.1MB/s 持续低速被自动换掉 → 源 2 `gh-proxy.com` 成功）；WMI 辅助脚本替换文件并重启，新 `/api/health` 与 `/api/state` 均为 1.1.7，`vault.dpapi` 解密语义一致、`ext-token.dpapi` 哈希不变、设置/开关/pending 保留、`update-backup-*` 已创建，`update-status.txt` 为 4 行（`state=success` / `version=1.1.7` / `time=…` / `messageB64=…`）。
 - 其余未覆盖范围同 v1.1.4 节。
 
 ## [1.1.6] - 2026-12-26
