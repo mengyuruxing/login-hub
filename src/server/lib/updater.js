@@ -551,23 +551,24 @@ async function probeAndSortCandidates(candidates, { timeoutMs = 6000, fetchImpl,
   return [...ok, ...failed];
 }
 
-// 带连接超时 + 流停滞超时 + 进度回调的单源下载
-async function downloadStreamFromUrl(url, destFile, { connectMs = 12000, stallMs = 20000, maxMs = 240000, totalHint = 0, onProgress, fetchImpl } = {}) {
+// 带连接超时 + 流停滞超时 + 持续低速换源 + 进度回调的单源下载
+async function downloadStreamFromUrl(url, destFile, { connectMs = 12000, stallMs = 20000, maxMs = 240000, totalHint = 0, minSpeedBps = 0, speedGraceMs = 20000, onProgress, fetchImpl } = {}) {
   const fn = fetchImpl || fetch;
   const ctrl = new AbortController();
   const part = `${destFile}.part`;
   let timer = null;
   let stageTimer = null;
-  const clearAll = () => { if (timer) clearTimeout(timer); if (stageTimer) clearTimeout(stageTimer); };
-  const abortWith = (label) => {
-    const e = new Error(label);
-    e.code = 'DOWNLOAD_TIMEOUT';
-    try { ctrl.abort(e); } catch { ctrl.abort(); }
+  const clearAll = () => { if (timer) clearTimeout(timer); if (stageTimer) clearInterval(stageTimer); };
+  let abortErr = null;
+  const abortWith = (label, code = 'DOWNLOAD_TIMEOUT') => {
+    if (abortErr) return;
+    abortErr = Object.assign(new Error(label), { code });
+    try { ctrl.abort(abortErr); } catch { ctrl.abort(); }
   };
   timer = setTimeout(() => abortWith(`连接超时（${Math.round(connectMs / 1000)} 秒未收到响应）`), connectMs);
-  // 单源总时长上限：至少 maxMs；若包较大则按最低 64KB/s 放宽，避免慢网正常下载被误杀（停滞 20 秒仍会立即换源）
-  const sizeAwareMaxMs = totalHint > 0 ? Math.round((totalHint / (64 * 1024)) * 1000) + 60000 : 0;
-  const overallTimer = setTimeout(() => abortWith('单源下载总时长超限'), Math.min(30 * 60 * 1000, Math.max(maxMs, sizeAwareMaxMs)));
+  // 单源总时长上限：至少 maxMs；若包较大则按最低 16KB/s 放宽，避免慢网正常下载被误杀（停滞 20 秒仍会立即换源）
+  const sizeAwareMaxMs = totalHint > 0 ? Math.round((totalHint / (16 * 1024)) * 1000) + 60000 : 0;
+  const overallTimer = setTimeout(() => abortWith('单源下载总时长超限'), Math.min(45 * 60 * 1000, Math.max(maxMs, sizeAwareMaxMs)));
   let fileHandle = null;
   let writeErr = null;
   try {
@@ -576,6 +577,7 @@ async function downloadStreamFromUrl(url, destFile, { connectMs = 12000, stallMs
       redirect: 'follow',
       signal: ctrl.signal,
     });
+    if (abortErr) throw abortErr;
     if (!res.ok || !res.body) throw new Error(`下载失败（HTTP ${res.status}）`);
     const finalUrl = res.url || url;
     // 拒绝明文 HTTP 最终跳转（loopback 测试源除外）
@@ -599,9 +601,17 @@ async function downloadStreamFromUrl(url, destFile, { connectMs = 12000, stallMs
     let speedBps = 0;
     let lastReport = 0;
     let lastChunkAt = Date.now();
+    let firstByteAt = 0;
+    const monitorMs = minSpeedBps > 0 ? Math.min(2000, Math.max(50, Math.floor(speedGraceMs / 2))) : 2000;
     stageTimer = setInterval(() => {
-      if (Date.now() - lastChunkAt > stallMs) abortWith(`下载停滞（${Math.round(stallMs / 1000)} 秒无新数据）`);
-    }, 2000);
+      const now = Date.now();
+      if (now - lastChunkAt > stallMs) { abortWith(`下载停滞（${Math.round(stallMs / 1000)} 秒无新数据）`); return; }
+      // 持续低速换源：首字节后宽限 speedGraceMs，平均速度仍低于 minSpeedBps 则放弃当前源（只在还有备选源时启用）
+      if (minSpeedBps > 0 && firstByteAt && now - firstByteAt > speedGraceMs) {
+        const avg = received / ((now - firstByteAt) / 1000);
+        if (avg < minSpeedBps) abortWith(`下载速度持续过慢（平均 ${Math.max(1, Math.round(avg / 1024))} KB/s）`, 'DOWNLOAD_SLOW');
+      }
+    }, monitorMs);
 
     const reader = res.body.getReader();
     const flushProgress = (force = false) => {
@@ -615,9 +625,11 @@ async function downloadStreamFromUrl(url, destFile, { connectMs = 12000, stallMs
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (abortErr) throw abortErr;
         if (done) break;
         lastChunkAt = Date.now();
         if (!value || !value.length) continue;
+        if (!firstByteAt) firstByteAt = lastChunkAt;
         received += value.length;
         if (!writeStream.write(Buffer.from(value))) {
           await new Promise(resolve => writeStream.once('drain', resolve));
@@ -637,9 +649,12 @@ async function downloadStreamFromUrl(url, destFile, { connectMs = 12000, stallMs
     try { fileHandle?.destroy(); } catch {}
     try { fs.rmSync(part, { force: true }); } catch {}
     try { fs.rmSync(destFile, { force: true }); } catch {}
-    if (err && err.code === 'DOWNLOAD_TIMEOUT') throw err;
+    if (err && (err.code === 'DOWNLOAD_TIMEOUT' || err.code === 'DOWNLOAD_SLOW')) throw err;
     const causeMsg = err?.cause?.code || err?.cause?.message || err?.message || String(err);
-    if (err?.name === 'AbortError') throw Object.assign(new Error('下载连接超时或被中止'), { code: 'DOWNLOAD_TIMEOUT' });
+    if (err?.name === 'AbortError') {
+      const c = err?.cause?.code === 'DOWNLOAD_SLOW' ? 'DOWNLOAD_SLOW' : 'DOWNLOAD_TIMEOUT';
+      throw Object.assign(new Error(err?.cause?.message || '下载连接超时或被中止'), { code: c });
+    }
     throw new Error(`下载出错：${causeMsg}`);
   } finally {
     clearTimeout(overallTimer);
@@ -655,8 +670,8 @@ function shortMirrorLabel(urlOrPrefix, mirrorPref = 'auto') {
   } catch { return String(urlOrPrefix || '镜像'); }
 }
 
-// 自动测速选源 + 失败自动换镜像 + 每个源都强校验 SHA-256（坏包/篡改包直接换下一个源，绝不安装）
-async function downloadVerifiedAsset(asset, destFile, { sha256 = '', onProgress, onDetail, mirrorPref = 'auto', fetchImpl, probeImpl, probeTimeoutMs = 6000, stallMs = 20000 } = {}) {
+// 自动测速选源 + 失败自动换镜像 + 每个源都强校验 SHA-256（坏包/篡改包/持续低速直接换下一个源，绝不安装）
+async function downloadVerifiedAsset(asset, destFile, { sha256 = '', onProgress, onDetail, mirrorPref = 'auto', fetchImpl, probeImpl, probeTimeoutMs = 6000, stallMs = 20000, minSpeedBps = 24 * 1024, speedGraceMs = 20000 } = {}) {
   const expected = String(sha256 || shaOfAsset(asset) || '').toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(expected)) {
     const err = new Error('未能获得可信的 SHA-256 摘要（官方源与镜像交叉核对均不足），已拒绝下载安装，请前往 Releases 手动下载');
@@ -678,6 +693,8 @@ async function downloadVerifiedAsset(asset, destFile, { sha256 = '', onProgress,
       onProgress?.(`${progressPrefix}：正在连接…`);
       const dl = await downloadStreamFromUrl(cand.url, destFile, {
         fetchImpl, stallMs, totalHint: cand.probedTotal || Number(asset?.size || 0),
+        // 还有后续备选源时才启用「持续低速换源」；最后一个源允许慢速跑完（仍受停滞/总时长上限约束）
+        minSpeedBps: idx < sorted.length ? minSpeedBps : 0, speedGraceMs,
         onProgress: p => {
           const mb = b => (b / (1024 * 1024)).toFixed(1);
           const pct = p.totalBytes > 0 ? Math.min(100, Math.round((p.downloadedBytes / p.totalBytes) * 100)) : null;

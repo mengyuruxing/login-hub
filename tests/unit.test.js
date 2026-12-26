@@ -1236,6 +1236,43 @@ test("downloadVerifiedAsset auto-selects mirror and falls back to next source on
   }
 });
 
+test("downloadVerifiedAsset switches away from a mirror that answers fast but trickles bytes (sustained low speed)", async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { downloadVerifiedAsset, sha256Buffer } = require('../src/server/lib/updater');
+  const goodBuf = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(4096, 3)]);
+  const expectedSha = sha256Buffer(goodBuf);
+  const asset = { name: 'login-hub-windows-x64-v1.1.4.zip', size: goodBuf.length, browser_download_url: 'https://github.com/mengyuruxing/login-hub/releases/download/v1.1.4/login-hub-windows-x64-v1.1.4.zip' };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lh-slow-dl-'));
+  try {
+    const probeImpl = async cand => ({ ...cand, ok: true, latencyMs: cand.label === 'gh-proxy.com' ? 5 : cand.label === 'ghproxy.net' ? 20 : 100, probedTotal: goodBuf.length });
+    const slowFetch = async (url) => {
+      if (url.includes('gh-proxy.com')) {
+        let sent = 0;
+        const stream = new ReadableStream({
+          async pull(controller) {
+            await new Promise(r => setTimeout(r, 15));
+            if (sent >= goodBuf.length) { controller.close(); return; }
+            const n = Math.min(512, goodBuf.length - sent);
+            controller.enqueue(new Uint8Array(goodBuf.subarray(sent, sent + n)));
+            sent += n;
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-length': String(goodBuf.length) } });
+      }
+      if (url.includes('ghproxy.net')) return new Response(goodBuf, { status: 200 });
+      throw new Error('unused');
+    };
+    const r = await downloadVerifiedAsset(asset, path.join(tmp, 'ok.zip'), { sha256: expectedSha, mirrorPref: 'auto', fetchImpl: slowFetch, probeImpl, probeTimeoutMs: 500, minSpeedBps: 100 * 1024, speedGraceMs: 80 });
+    assert.equal(r.verified, true);
+    assert.equal(r.mirrorUsed, 'ghproxy.net');
+    assert.equal(r.attempts, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("Updater snapshot exposes mirror mode and decodes Chinese failure message from update-status.txt", () => {
   const fs = require('node:fs');
   const os = require('node:os');
