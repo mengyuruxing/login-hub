@@ -99,8 +99,9 @@ npm run package:app
 ## 7. 交接检查清单
 
 - [x] 代码开源并推送 `mengyuruxing/login-hub`（`main`）
-- [x] 单元 / 集成 / 插件 E2E 全部通过（20 / 7 / 8）
+- [x] 单元 / 集成 / 插件 E2E 全部通过（33 / 10 / 8）
 - [x] GitHub Release `v1.0.0`（Chromium ZIP、Firefox ZIP、演示 GIF、30 秒短片、主片）
+- [x] GitHub Release `v1.1.2` 已发布：Windows 便携包、一键更新包、三套扩展包、迁移脚本与 `SHA256SUMS.txt`
 - [x] B 站演示视频已发布：<https://www.bilibili.com/video/BV1MXSYzSE7L/>
 - [x] 维护交接说明（本文件）；本机部署与私人发布账号等记录由维护者保存在本地私有文件
 - [x] 主管负责制治理文件（CONTRIBUTING、CODEOWNERS、PR/Issue 模板）与 `main` 分支保护

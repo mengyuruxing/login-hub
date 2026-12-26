@@ -22,6 +22,13 @@
   - 运行进程 `--user-data-dir` 只作为补充扫描路径候选，**不再强制设为可见**（仅 `extraScanRoots` 用户显式配置的目录才强制可见），且跳过 `Packages\Microsoft*` 与 `ui-shell`；此前 Windows 系统组件 WebView2（显示成 `LocalState`）、芒果磁盘（`app.mangodisk.desktop`）、Magpie 的 `webview2` 缓存正是靠「强制可见」混进首页的。
   - 收紧 AI 关键词匹配（移除宽泛的 `magpie`、`ollama`、`copilot` 等），过滤目录名以 `.exe` 结尾的 WebView2 缓存壳、通用 `webview2`/`localstate` 目录；非 AI 目录统一进入底部可一键恢复的「已忽略」。
 
+### 验证记录（v1.1.2）
+
+- 本机 Windows 11 x64：`npm test` 33/33、`npm run test:integration` 10/10、`npm run test:extension` 8/8；`npm run deploy` 后 `/api/health` 报 `1.1.2`。
+- 本机真实 `data/`：部署前后 `vault.dpapi` 与 `ext-token.dpapi` 的 SHA-256 一致；已开启开关 130 个与 pending 65 条保持；首页实际显示 11 行真实 AI，WorkBuddy 误标、杂项与网盘均为 0 行。
+- 隔离临时安装目录：从公开 Release `v1.1.1` 经内置更新到 `v1.1.2` 的 E2E 通过；更新后新版本健康、DPAPI 保险库可解密且内容保留、设置/开关/pending 保留、`data/update-backup-*` 创建。更新后 `state.json` 因重新扫描本机软件新增 target，属于正常状态变化，不是数据丢失。
+- 未覆盖：Windows 10、Windows 11 其他机器、其他 Windows 用户账户、macOS/Linux；未对 GitHub API 限流、无网络、代理/企业证书拦截等异常网络逐项验证；通用发现引擎只以本机真实样例（含 Strata）与规则测试验证，未对市面上所有 AI 软件逐一验证。
+
 ## [1.1.1] - 2026-12-26
 
 ### 修复：一键更新外部脚本在 Windows 下未实际执行的关键问题（全流程重启实测发现并修复）
