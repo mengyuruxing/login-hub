@@ -39,7 +39,7 @@
   - AI 正在运行但未接入实时端口时，开关进入「待生效 / 待移出」队列，在目标 AI 关闭后**自动完成**，绝不未经确认强杀你正在用的软件；也可由你确认后「立即重启生效」。
 - **采集窗口登录入库**：一键打开专属登录窗口（不会自动关闭你的日常浏览器），扫码/登录一次后点「识别网站」，自动列出识别到的网站卡片供勾选入库。也可以在登录态网关的采集窗口里同时开多个标签页批量登录多个网站。
 - **从已登录的 AI 提取**：如果某个 AI 的内置浏览器已经登录了网站，可以直接从它身上提取并识别网站入库，其他 AI 就能复用。
-- **自动发现新 AI（默认零权限、广兼容多内核布局）**：同时扫描 `AppData\Roaming`、`AppData\Local`、匹配的微软商店/MSIX 应用目录、运行进程自定义 `--user-data-dir` 与额外扫描根目录；同时识别 `Partitions\*\Network\Cookies`、`Default/Profile *\Network\Cookies`、根会话 `Network\Cookies` 与 `EBWebView` 布局。已针对 WorkBuddy（CodeBuddy CN）、ZCode、OpenCode（旧 Electron 分区 + 新版 `co.anomaly.opencode` 独立 CEF 浏览器）、豆包与豆包工作、DeepSeek Harness、Qoder、MiniMax、Trae、Kimi、Claude、OpenAI Codex 等优化命名与进程匹配；找不到快捷方式也不会漏扫。**所有开关默认关闭**；游戏/系统 WebView2 缓存与内部遥测/MCP/`plugin-sandbox`/沙盒配置默认归入底部可一键恢复的「已忽略」分组，不刷屏。
+- **自动发现新 AI（默认零权限、广兼容多内核布局）**：同时扫描 `AppData\Roaming`、`AppData\Local`、匹配的微软商店/MSIX 应用目录、运行进程自定义 `--user-data-dir` 与额外扫描根目录；同时识别 `Partitions\*\Network\Cookies`、`Default/Profile *\Network\Cookies`、根会话 `Network\Cookies` 与 `EBWebView` 布局。**通用自报身份识别，不靠固定名单**：自动读取 Electron `package.json`（含直接解析 `app.asar`）与 `product.json`、exe `ProductName`/`FileDescription`、快捷方式、卸载注册表与运行进程，按通用 AI 特征词（严格词边界）、包描述与关键词打分识别任意新旧 AI 软件，再用并查集把同一软件的不同目录/分区合并成一行；CodeBuddy CN（区分独立 WorkBuddy）、OpenCode（多内核合并一行）、豆包与豆包工作、DeepSeek Harness、Qoder、MiniMax、Trae、Kimi、Claude 等开箱即用；找不到快捷方式或目录名是反向域名也能识别，认不准的非 AI 软件一律放进底部可一键恢复的「已忽略」。**所有开关默认关闭**；游戏/系统 WebView2 缓存与内部遥测/MCP/`plugin-sandbox`/沙盒配置默认归入底部可一键恢复的「已忽略」分组，不刷屏。
   - 对于运行中独占锁定 Cookie 库的 AI（如 ZCode、WorkBuddy 默认会话）以及新版 OpenCode 独立 CEF 引擎，开关会自动进入「待生效」队列，在目标内置浏览器关闭后几秒内自动离线写入（明文 `value` 与 `v10` 自适应），绝不强杀宿主进程。
 - **Magpie 骨架 + Apple Dynamic Design**：左侧毛玻璃导航栏（底部网关状态胶囊 + 底部设置入口）、iOS 胶囊弹簧开关、浅/深/跟随系统主题、字号缩放、减少动态效果模式、流畅的卡片与弹窗过渡。
 - **零第三方运行时依赖**：后端只使用 Node.js 内置模块（`http`、`crypto`、`node:sqlite`、`WebSocket`、`child_process`），前端为原生 HTML/CSS/JS。
@@ -167,7 +167,7 @@ login-hub/
 
 ## 开源说明
 
-仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。测试规模：29 条单元测试 + 9 条自包含集成测试 + 8 条真插件 E2E。
+仓库中的 `src/`、`scripts/`、`docs/`、`tests/` 均为完全公开的源代码。欢迎审查、修改、Fork 与提交改进。测试规模：33 条单元测试 + 10 条自包含集成测试 + 8 条真插件 E2E。
 
 - **贡献与治理（主管负责制）**：任何改动请走分支 + Pull Request；合并前必须经过 **AI 初审 + 主管 @mengyuruxing 本人批准**（`main` 已开启分支保护，禁止直接推送/强推），详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 PR 模板。
 - **接手维护**请看 **[HANDOFF.md](HANDOFF.md)**（代码地图、安全红线、发布流程、治理规则、已知限制与 Backlog）。

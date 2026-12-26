@@ -142,7 +142,7 @@
   function stateSignature(s) {
     return JSON.stringify([
       s.revision,
-      (s.targets || []).map(t => [t.id, t.mode, t.online, t.debugPort, t.switchesEnabledCount]),
+      (s.targets || []).map(t => [t.id, t.mode, t.online, t.debugPort, t.switchesEnabledCount, t.variantCount]),
       s.cells || {},
       (s.sites || []).length,
       s.settings || {},
@@ -278,7 +278,7 @@
       return `<div class="card empty-state"><div class="empty-title">还没有识别到 AI 的内置浏览器</div><div class="empty-desc">点击右上角「扫描新 AI」自动查找本机已安装的 AI，或者到「AI 与接入」手动添加目录。</div><button class="btn primary" data-action="scan-targets">扫描新 AI</button></div>`;
     }
 
-    const matchTarget = t => t.name.toLowerCase().includes(q) || (t.folderName || '').toLowerCase().includes(q) || (t.rootDir || '').toLowerCase().includes(q);
+    const matchTarget = t => t.name.toLowerCase().includes(q) || (t.folderName || '').toLowerCase().includes(q) || (t.groupFolders || []).join(' ').toLowerCase().includes(q) || (t.rootDir || '').toLowerCase().includes(q);
     const shownTargets = targets.filter(t => !q || matchTarget(t) || d.sites.some(s => s.label.toLowerCase().includes(q)));
 
     const rows = shownTargets.map(t => {
@@ -338,8 +338,10 @@
               <span class="badge ${t.online ? 'green' : t.mode === 'closed' ? 'blue' : t.mode === 'running_uncontrolled' ? 'orange' : 'gray'}">${esc(modeText)}</span>
               ${pendingItems.length && !expanded ? `<span class="badge orange" style="font-weight:500">待生效 ${pendingItems.length}</span>` : ''}
             </div>
-            <div class="agent-meta">
+            <div class="agent-meta" style="flex-wrap:wrap;row-gap:6px">
+              ${variantSelectHtml(t)}
               <span>已开启 ${onCount} / ${totalCount} 个网站</span>
+              ${t.otherVariantsSwitches ? `<span style="font-size:0.75rem;color:var(--text-3)">（其他分区另有 ${t.otherVariantsSwitches} 项已开启）</span>` : ''}
               ${!t.online && t.mode === 'running_uncontrolled' && !t.offlinePreferred ? `<button class="btn small ghost" style="padding:0 4px;font-size:0.75rem" data-action="connect-target" data-id="${esc(t.id)}">点此接入实时控制</button>` : ''}
               ${t.offlinePreferred ? '<span style="font-size:0.76rem;color:var(--text-2)">· 独立内核，关闭内置浏览器后自动写入</span>' : ''}
             </div>
@@ -409,6 +411,17 @@
     $('#content').innerHTML = d.sites.length ? `<div class="grid-cards">${cards}</div>` : `<div class="card empty-state"><div class="empty-title">仓库空空如也</div><div class="empty-desc">点「导入登录态」，浏览器插件、免插件批量直读、扫码添加和从 AI 提取都在这一个面板里。</div><button class="btn primary" data-action="open-browser-import">导入登录态</button></div>`;
   }
 
+  function variantSelectHtml(t) {
+    if (!t.variants || t.variants.length < 2) return '';
+    return `<select class="select" style="font-size:0.76rem;padding:2px 8px;height:auto;max-width:300px" data-change="group-variant" data-group="${esc(t.groupKey)}" title="选择该 AI 使用的内置浏览器分区/配置（多个分区归属同一 AI，只占一行）">` +
+      t.variants.map(v => {
+        const st = v.online ? '实时已连接' : v.mode === 'closed' ? '离线可用' : v.mode === 'running_uncontrolled' ? '运行中' : '检测中';
+        const ck = v.cookieCount != null ? `${v.cookieCount} Cookie` : '占用中';
+        return `<option value="${esc(v.id)}" ${v.id === t.id ? 'selected' : ''}>${esc(v.label)} · ${ck} · ${st}</option>`;
+      }).join('') +
+      `</select>`;
+  }
+
   function renderTargetsPage() {
     const d = S.data;
     const cards = d.targets.map(t => {
@@ -416,28 +429,30 @@
         : t.mode === 'closed' ? `<span class="badge blue">${t.offlinePreferred ? '独立浏览器已关闭 · 可离线写入' : '支持离线直写'}</span>`
         : t.mode === 'running_uncontrolled' ? `<span class="badge orange">${t.offlinePreferred ? '内置浏览器运行中 · 关闭后自动写入' : '运行中 · 未接入实时控制'}</span>`
         : '<span class="badge gray">检测中</span>';
-      const partLabel = t.partition ? t.partition : t.profileDir ? `${t.profileDir}（配置目录）` : '默认会话';
+      const curVar = (t.variants || []).find(v => v.id === t.id);
+      const partLabel = curVar ? curVar.label : (t.partition ? t.partition : t.profileDir ? `${t.profileDir}（配置目录）` : '默认会话');
       return `<div class="info-card">
         <div class="card-head">
           ${iconStackHtml(t.iconUrl, t.iconColor, t.iconLetter)}
           <div style="flex:1;min-width:0">
             <div class="card-title">${esc(t.name)}</div>
-            <div class="card-sub">${t.profileDir && !t.partition ? '配置' : '分区'}：${esc(partLabel)}</div>
+            <div class="card-sub">当前分区：${esc(partLabel)}</div>
           </div>
           ${badge}
         </div>
+        ${t.variants && t.variants.length > 1 ? `<div style="margin:8px 0"><div style="font-size:0.75rem;color:var(--text-3);margin-bottom:4px">切换内置浏览器分区（${t.variants.length} 个已识别）</div>${variantSelectHtml(t)}</div>` : ''}
         <div style="font-size:0.76rem;color:var(--text-3);word-break:break-all;margin-bottom:4px">${esc(t.rootDir || '')}</div>
         <div style="font-size:0.78rem;color:var(--text-2)">主程序：${t.exePath ? esc(t.exePath) : '<span style="color:var(--orange)">未自动定位（离线直写仍可用）</span>'}</div>
         <div class="card-actions">
           ${!t.online && !t.offlinePreferred ? `<button class="btn small primary" data-action="connect-target" data-id="${esc(t.id)}">接入实时控制</button>` : t.online ? `<span class="chip">实时端口 ${t.debugPort || ''}</span>` : '<span class="chip">独立内核 · 关闭后自动写入</span>'}
-          <button class="btn small" data-action="agent-master" data-id="${esc(t.id)}" data-on="0">收回此 AI 所有开关</button>
-          <button class="btn small" data-action="rename-target" data-id="${esc(t.id)}" data-label="${esc(t.name)}" data-exe="${esc(t.exePath)}">重命名 / exe</button>
-          <button class="btn small ghost" data-action="ignore-target" data-id="${esc(t.id)}">忽略</button>
+          <button class="btn small" data-action="agent-master" data-id="${esc(t.id)}" data-on="0">收回当前分区开关</button>
+          <button class="btn small" data-action="rename-target" data-id="${esc(t.id)}" data-group="${esc(t.groupKey || '')}" data-label="${esc(t.name)}" data-exe="${esc(t.exePath)}">重命名 / exe</button>
+          <button class="btn small ghost" data-action="ignore-target" data-id="${esc(t.id)}">忽略当前分区</button>
         </div>
       </div>`;
     }).join('');
     const ignored = (d.ignoredTargets || []).map(t => `<div class="group-item">
-      <div style="flex:1;min-width:0"><div class="card-title" style="font-size:0.88rem">${esc(t.name)}</div><div class="card-sub">${esc(t.rootDir)}</div></div>
+      <div style="flex:1;min-width:0"><div class="card-title" style="font-size:0.88rem">${esc(t.groupName || t.name)}${t.variantLabel && t.groupName ? ` · ${esc(t.variantLabel)}` : ''}</div><div class="card-sub">${esc(t.rootDir)}</div></div>
       <button class="btn small" data-action="unignore-target" data-id="${esc(t.id)}">恢复显示</button>
     </div>`).join('');
     $('#content').innerHTML = `
@@ -1231,7 +1246,7 @@
           S.view = S.view === 'settings' ? 'matrix' : S.view;
           await refresh(false);
           renderApp();
-          toast(r.newCount > 0 ? `新识别到 ${r.newCount} 个 AI（已默认关闭权限）` : `扫描完成：当前共显示 ${S.data.targets.length} 个 AI 内置浏览器`, 'success', 4500);
+          toast(r.newCount > 0 ? `新识别到 ${r.newCount} 个浏览器分区（已默认关闭权限）` : `扫描完成：当前显示 ${S.data.targets.length} 个 AI`, 'success', 4500);
         } finally { el.disabled = false; }
         return;
       }
@@ -1410,7 +1425,7 @@
           onMount: () => {
             document.getElementById('rtOk').addEventListener('click', async () => {
               try {
-                await api(`/api/targets/${encodeURIComponent(el.dataset.id)}/rename`, 'POST', { name: $('#rtName').value, exePath: $('#rtExe').value });
+                await api(`/api/targets/${encodeURIComponent(el.dataset.id)}/rename`, 'POST', { name: $('#rtName').value, exePath: $('#rtExe').value, groupKey: el.dataset.group || '' });
                 closeModal(true); await refresh(true);
                 toast('已保存', 'success');
               } catch (err) { toast(err.message || '保存失败', 'error', 6500); }
@@ -1554,6 +1569,11 @@
   document.addEventListener('change', async e => {
     const el = e.target;
     try {
+      if (el.dataset.change === 'group-variant') {
+        await api('/api/targets/select-variant', 'POST', { groupKey: el.dataset.group, targetId: el.value });
+        await refresh(true);
+        return;
+      }
       if (el.dataset.change === 'autoPairPolicy') {
         await api('/api/settings', 'POST', { autoPairPolicy: el.value });
         await refresh(true);

@@ -244,6 +244,7 @@ async function main() {
         if (body.name && String(body.name).trim()) {
           core.state.data.targets[m.id].name = String(body.name).trim();
           core.state.data.targets[m.id].customName = true;
+          if (body.groupKey) core.state.data.groupCustomNames[body.groupKey] = String(body.name).trim();
         }
         if (body.exePath !== undefined) core.state.data.targets[m.id].exePath = String(body.exePath).trim();
         if (t.custom) {
@@ -252,6 +253,17 @@ async function main() {
         }
         await core.state.saveConfig(); core.state.bump();
         return sendJson(200, { ok: true });
+      }
+      if (url.pathname === '/api/targets/select-variant' && req.method === 'POST') {
+        const groupKey = String(body.groupKey || '').trim();
+        const targetId = String(body.targetId || '').trim();
+        if (!groupKey) throw new Error('缺少分组标识 groupKey');
+        const t = core.state.getTarget(targetId);
+        if (!t || t.ignored) throw new Error('该浏览器分区不存在或已被忽略');
+        core.state.data.groupSelections[groupKey] = targetId;
+        await core.state.saveConfig(); core.state.bump();
+        await core.refreshRuntimes(true).catch(() => {});
+        return sendJson(200, { ok: true, groupKey, targetId });
       }
       if ((m = match('/api/targets/:id/ignore', 'POST'))) {
         const t = core.state.getTarget(m.id);
@@ -284,6 +296,9 @@ async function main() {
           const prev = core.state.data.targets[id] || {};
           const ct = {
             id, name,
+            groupKey: existingAuto ? (existingAuto.groupKey || ('custom:' + id)) : ('custom:' + id),
+            groupName: body.name && String(body.name).trim() ? String(body.name).trim() : (c.appLabel || name),
+            variantLabel: c.variantLabel || c.partition || (c.profileDir || '默认会话'),
             folderName: c.folderName || c.folder || 'custom',
             rootDir: c.rootDir, appDir: c.appDir || c.rootDir, userDataDir: c.userDataDir || c.rootDir,
             localStatePath: c.localStatePath, cookieDb: c.cookieDb,

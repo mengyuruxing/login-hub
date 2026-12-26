@@ -2,6 +2,26 @@
 
 本项目遵循语义化版本（Semantic Versioning）思路记录公开变更。
 
+## [1.1.2] - 2026-12-26
+
+### 核心升级：通用规则驱动的 AI 自动发现（不再靠「点名名单」才能识别）
+- **陌生 AI 软件也能自动识别**：此前只认 `APP_NAME_MAP`/`AI_FOLDER_RE` 里写死的软件名，用户每遇到一个新的 AI 软件都要反馈一次。现在改为软件「自报身份 + 通用规则」：
+  - **自动读取软件包自报元数据**：纯 Node 直接解析 Electron 的 `resources/app/package.json`（普通目录或二进制 `app.asar` 头部，零第三方依赖）与 VS Code 系的 `product.json`，并从 exe 的 PE `VersionInfo`（`ProductName`/`FileDescription`）、开始菜单/桌面快捷方式、卸载注册表 `DisplayIcon`、运行进程与安装目录（`Programs`、`Program Files`）建立程序身份索引；自动按 Electron 的 userData 默认位置（`appData\<productName>\<pkg.name>`）反查数据目录。
+  - **通用 AI 特征打分（`scoreAiEvidence`）**：综合反向域名段/品牌词、严格词边界的独立 `ai`/`llm`/`gpt` 词、驼峰 `FooAI`/`AiWriter`、软件描述与 `package.json` 关键词、Agent 浏览器分区名打分，≥40 分即自动判定为 AI（含分数解释的边界测试，`email`/`main`/`thai`/`detail` 等不误判）。像本机未在名单中的 `Strata`（`ai.strata.desktop`）也能自动识别、以真实 `ProductName` 显示并配图标。
+  - **通用并查集（Union-Find）归组**：按「同一真实主程序 exe」「同一非泛化品牌 slug」「显式覆盖 group」把同一软件散落在不同目录（如 `Claude`/`Claude-Data`、`ai.opencode.desktop`/`co.anomaly.opencode`、`com.xxx.yyy` 多个配置目录）的所有分区合并为**一行**；两个不同软件绝不因叫 `AI`/`Agent` 这类泛化词而被错误合并。底层 target id 仍取 `t_<hash(cookieDb)>`，已有开关、applied、pending 队列零丢失。
+  - **下拉标签全部可读化**：相同分区名冲突时依次用子目录名、`商店包`/`Local 目录`/`Roaming 目录`、人类可读目录名区分，不再出现 `（362f）` 哈希尾缀。
+  - **开放人工兜底**：未被自动判为 AI 的目录统一折叠进底部「已忽略」可一键恢复；`extraScanRoots` 或手动添加始终强制可见。
+
+### 优化：AI 列表「一个软件一行 + 行内切换分区」与降噪
+- **同一 AI 不再拆成多行**：此前把每个软件的「默认会话（根目录 Cookies）」「内置浏览器分区（Partitions/*browser*）」「Default 配置」「独立浏览器内核」都单独列成一行，导致 OpenCode、ZCode、Qoder、MiniMax 等每个软件出现 2～3 行。现在底层仍按物理分区保存开关与待生效队列（**已有开关和待生效数据完全不变**），展示层按 `groupKey` 合并为**每个 AI 一行**：
+  - 行内提供浏览器分区下拉选择框（选项标明分区名、Cookie 数/占用状态、运行状态），切换后开关面板立即对应该分区的开关状态；
+  - 默认选中策略：优先该 AI 已有开启开关的分区（避免升级后以为开关丢了），其次明确偏好的内置浏览器分区（如 CodeBuddy 的 `genie-webview`），再有 Cookie 的内置浏览器分区，空壳默认会话靠后；
+  - 若同组其他分区也有已开启的开关，行内提示「其他分区另有 N 项已开启」；「统一开/关」按各 AI 当前选中的分区执行；「AI 与接入」页同样按一个 AI 一张卡片展示并支持下拉切换。
+- **修正软件显示名（CodeBuddy CN 不再叫 WorkBuddy）**：之前把数据目录 `CodeBuddy CN` 映射成 `WorkBuddy`，让不少装了 CodeBuddy 的用户以为多出了陌生的 WorkBuddy。现按真实程序目录显示 `CodeBuddy CN`（兼容快捷方式名叫 `WorkBuddy Code CN` 的变体，`keywords` 同时匹配 `codebuddy` 与 `workbuddy`）；**若用户电脑真装有独立的 WorkBuddy**（数据目录 `WorkBuddy`、`WorkBuddy CN` 或 `workbuddy-code`），会识别为独立分组 `WorkBuddy` 单独成行显示，与 `CodeBuddy CN` 互不合并、可共存。
+- **严格过滤无关软件与系统组件，不再混进首页**：
+  - 运行进程 `--user-data-dir` 只作为补充扫描路径候选，**不再强制设为可见**（仅 `extraScanRoots` 用户显式配置的目录才强制可见），且跳过 `Packages\Microsoft*` 与 `ui-shell`；此前 Windows 系统组件 WebView2（显示成 `LocalState`）、芒果磁盘（`app.mangodisk.desktop`）、Magpie 的 `webview2` 缓存正是靠「强制可见」混进首页的。
+  - 收紧 AI 关键词匹配（移除宽泛的 `magpie`、`ollama`、`copilot` 等），过滤目录名以 `.exe` 结尾的 WebView2 缓存壳、通用 `webview2`/`localstate` 目录；非 AI 目录统一进入底部可一键恢复的「已忽略」。
+
 ## [1.1.1] - 2026-12-26
 
 ### 修复：一键更新外部脚本在 Windows 下未实际执行的关键问题（全流程重启实测发现并修复）

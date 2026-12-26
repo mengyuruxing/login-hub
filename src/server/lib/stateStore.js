@@ -27,6 +27,8 @@ class StateStore {
       applied: {},
       cellStatus: {},
       pending: {},
+      groupSelections: {},
+      groupCustomNames: {},
       capturePort: null,
     };
     this.revision = 1;
@@ -54,6 +56,8 @@ class StateStore {
       applied: loaded.applied || {},
       cellStatus: loaded.cellStatus || {},
       pending: loaded.pending || {},
+      groupSelections: loaded.groupSelections || {},
+      groupCustomNames: loaded.groupCustomNames || {},
     };
     return this;
   }

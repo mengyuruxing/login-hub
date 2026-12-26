@@ -457,7 +457,7 @@ function makeProfileTree(rootDir, cookieRelPaths, prefsByProf = {}) {
   }
 }
 
-test("discovery scans Local+Default+root sessions for WorkBuddy/ZCode/OpenCode/DoubaoWork, hides non-AI noise and honours hasExe=false", async () => {
+test("discovery scans Local+Default+root sessions for CodeBuddy CN/ZCode/OpenCode/DoubaoWork, hides non-AI noise and honours hasExe=false", async () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const { scanTargets, resolveManualTargetEntries } = require('../src/server/lib/discovery');
@@ -510,7 +510,8 @@ test("discovery scans Local+Default+root sessions for WorkBuddy/ZCode/OpenCode/D
     const wbRoot = findBySuffix('CodeBuddy CN\\Network\\Cookies');
     assert.equal(wbRoot.defaultIgnored, false);
     assert.equal(wbRoot.isRootSession, true);
-    assert.ok(wbRoot.name.includes('WorkBuddy'));
+    assert.equal(wbRoot.groupName, 'CodeBuddy CN', 'CodeBuddy CN folder displays real CodeBuddy CN name, not WorkBuddy');
+    assert.equal(wbRoot.groupKey, 'codebuddy-cn');
     assert.equal(findBySuffix('genie-webview\\Network\\Cookies').defaultIgnored, false);
     assert.equal(findBySuffix('CodeBuddy CN\\Partitions\\main\\Network\\Cookies').defaultIgnored, true);
 
@@ -795,3 +796,196 @@ test("updater apply script is pure ASCII, splits file list without PS5.1 Convert
   assert.equal(j.c.length, 5);
   assert.deepEqual(j.c, copyList);
 });
+
+test("scan groups same AI into one groupKey and never merges real WorkBuddy with CodeBuddy CN, while ignoring non-AI process caches", async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { scanTargets } = require('../src/server/lib/discovery');
+  const tmp = makeTempDir('lh-grp-');
+  try {
+    const roaming = path.join(tmp, 'Roaming');
+    const local = path.join(tmp, 'Local');
+    // Same app: WorkBuddy's real CodeBuddy CN install on user's machine vs a genuine WorkBuddy install on another machine
+    makeProfileTree(path.join(roaming, 'CodeBuddy CN'), ['Network/Cookies', 'Partitions/genie-webview/Network/Cookies']);
+    makeProfileTree(path.join(roaming, 'WorkBuddy'), ['Network/Cookies', 'Partitions/workbuddy-browser/Network/Cookies']);
+    makeProfileTree(path.join(roaming, 'ai.opencode.desktop'), ['Network/Cookies', 'Partitions/opencode-browser/Network/Cookies']);
+    makeProfileTree(path.join(local, 'co.anomaly.opencode', 'browser-profile-abc'), ['Default/Network/Cookies']);
+    // Non-AI caches (system CBS WebView2, mango disk, exe-named WebView2 folder)
+    makeProfileTree(path.join(local, 'Packages', 'MicrosoftWindows.Client.CBS_abc', 'LocalState', 'EBWebView'), ['Default/Network/Cookies']);
+    makeProfileTree(path.join(local, 'app.mangodisk.desktop', 'EBWebView'), ['Default/Network/Cookies']);
+    makeProfileTree(path.join(roaming, 'ollama app.exe', 'EBWebView'), ['Default/Network/Cookies']);
+
+    const state = { data: { targets: {}, customTargets: [], settings: {} }, async saveConfig() {} };
+    const all = await scanTargets(state, { appData: roaming, localAppData: local, packagesRoot: null, shortcuts: [], skipProcessRoots: true });
+    const nonIgnored = all.filter(t => !t.ignored);
+    const groupKeys = new Set(nonIgnored.map(t => t.groupKey));
+
+    assert.ok(groupKeys.has('codebuddy-cn'), 'CodeBuddy CN group present');
+    assert.ok(groupKeys.has('workbuddy'), 'genuine WorkBuddy group present separately');
+    const cbGroups = new Set(nonIgnored.filter(t => t.groupKey === 'codebuddy-cn').map(t => t.groupName));
+    assert.deepEqual([...cbGroups], ['CodeBuddy CN']);
+    const wbGroups = new Set(nonIgnored.filter(t => t.groupKey === 'workbuddy').map(t => t.groupName));
+    assert.deepEqual([...wbGroups], ['WorkBuddy']);
+
+    // OpenCode old Electron and new CEF share ONE groupKey 'opencode' so UI renders one row with switchable variants
+    const ocVariants = nonIgnored.filter(t => t.groupKey === 'opencode');
+    assert.equal(ocVariants.length, 3);
+    assert.equal(new Set(ocVariants.map(t => t.groupName)).size, 1);
+    assert.equal(ocVariants[0].groupName, 'OpenCode');
+
+    // Non-AI caches never appear among non-ignored variants
+    assert.ok(!nonIgnored.some(t => /mangodisk|MicrosoftWindows\.Client|ollama/i.test(t.rootDir)), 'system/webview/exe-named caches must be defaultIgnored');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("core snapshot collapses each AI group to one row with variants dropdown and selectVariant switches active target without losing switches", async () => {
+  const fs = require('node:fs');
+  const { LoginHubCore } = require('../src/server/core');
+  const tmp = makeTempDir('lh-snap-grp-');
+  const core = new LoginHubCore(tmp);
+  try {
+    core.vault.data.sites = [{ id: 's1', domain: 'a.com', label: 'A', cookies: [{ domain: '.a.com', name: 'c', value: '1', path: '/' }] }];
+    core.state.data.targets = {
+      tRoot: { id: 'tRoot', name: 'OpenCode · 默认会话', groupKey: 'opencode', groupName: 'OpenCode', variantLabel: '默认会话', partition: '', rootDir: 'C:\\oc', exePath: 'C:\\oc\\app.exe', isRootSession: true, cookieCount: 0, ignored: false },
+      tBrowser: { id: 'tBrowser', name: 'OpenCode · 内置浏览器', groupKey: 'opencode', groupName: 'OpenCode', variantLabel: '内置浏览器', partition: 'opencode-browser', rootDir: 'C:\\oc', exePath: 'C:\\oc\\app.exe', cookieCount: 90, ignored: false },
+      tCef: { id: 'tCef', name: 'OpenCode · 独立浏览器', groupKey: 'opencode', groupName: 'OpenCode', variantLabel: '独立浏览器', partition: 'Default', offlinePreferred: true, rootDir: 'C:\\cef', exePath: 'C:\\cef\\app.exe', cookieCount: 141, ignored: false },
+      tZcode: { id: 'tZcode', name: 'ZCode', groupKey: 'zcode', groupName: 'ZCode', variantLabel: '内置浏览器', partition: 'zcode-embedded-browser', rootDir: 'C:\\zcode', ignored: false },
+    };
+    core.state.setSwitch('s1', 'tRoot', true); // existing switch on root session
+
+    const snap = core.snapshot();
+    assert.equal(snap.targets.length, 2, 'two AI groups render as exactly two rows');
+    const ocRow = snap.targets.find(t => t.groupKey === 'opencode');
+    assert.equal(ocRow.name, 'OpenCode');
+    assert.equal(ocRow.variantCount, 3);
+    assert.equal(ocRow.id, 'tRoot', 'variant with existing enabled switch is preferred by default');
+    assert.equal(ocRow.switchesEnabledCount, 1);
+
+    // Switch row to CEF independent browser via groupSelections
+    core.state.data.groupSelections['opencode'] = 'tCef';
+    const snap2 = core.snapshot();
+    const ocRow2 = snap2.targets.find(t => t.groupKey === 'opencode');
+    assert.equal(ocRow2.id, 'tCef');
+    assert.equal(ocRow2.offlinePreferred, true);
+    assert.equal(ocRow2.otherVariantsSwitches, 1, 'surfaces switches enabled in other partitions');
+    assert.equal(core.state.data.switches.s1.tRoot, true, 'underlying switch on root variant preserved');
+  } finally {
+    core.dpapi.dispose();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function buildTestAsar(filesMap) {
+  const header = { files: {} };
+  let offset = 0;
+  const chunks = [];
+  for (const [name, content] of Object.entries(filesMap)) {
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(typeof content === 'string' ? content : JSON.stringify(content), 'utf8');
+    header.files[name] = { size: buf.length, offset: String(offset) };
+    offset += buf.length;
+    chunks.push(buf);
+  }
+  const jsonBuf = Buffer.from(JSON.stringify(header), 'utf8');
+  const jsonLen = jsonBuf.length;
+  const strPadded = Math.ceil(jsonLen / 4) * 4;
+  const headerPicklePayload = 4 + strPadded;
+  const head = Buffer.alloc(16 + headerPicklePayload);
+  head.writeUInt32LE(4, 0);
+  head.writeUInt32LE(4 + headerPicklePayload, 4);
+  head.writeUInt32LE(headerPicklePayload, 8);
+  head.writeUInt32LE(jsonLen, 12);
+  jsonBuf.copy(head, 16);
+  return Buffer.concat([head, ...chunks]);
+}
+
+test("generic discovery reads real ASAR package.json and auto-discovers unknown AI apps never in APP_NAME_MAP", async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { scanTargets, readElectronMeta, __clearDiscoveryCaches } = require('../src/server/lib/discovery');
+  const { LoginHubCore } = require('../src/server/core');
+  const { shortHash } = require('../src/server/lib/paths');
+  const tmp = makeTempDir('lh-generic-asar-');
+  __clearDiscoveryCaches();
+  try {
+    const roaming = path.join(tmp, 'Roaming');
+    const local = path.join(tmp, 'Local');
+    const programs = path.join(tmp, 'Programs');
+    const appInstall = path.join(programs, 'QuillForge');
+    fs.mkdirSync(path.join(appInstall, 'resources'), { recursive: true });
+    const fakeExe = path.join(appInstall, 'QuillForge.exe');
+    fs.writeFileSync(fakeExe, 'MZ fake exe for path existence only');
+    fs.writeFileSync(path.join(appInstall, 'resources', 'app.asar'), buildTestAsar({
+      'package.json': { name: 'quillforge-shell', productName: 'QuillForge', description: 'QuillForge is an AI agent workspace for research teams', keywords: ['ai-agent', 'workspace'] },
+    }));
+
+    // Folder name is a neutral reverse-DNS bundle id with NO AI word in it — only package.json description gives AI evidence
+    makeProfileTree(path.join(roaming, 'com.quillforge.nebula'), ['Network/Cookies', 'Partitions/agent-browser/Network/Cookies', 'Default/Network/Cookies']);
+
+    // Another unknown AI named purely by a new brand ending in AI (no package.json, no shortcut)
+    makeProfileTree(path.join(roaming, 'NebulaAI'), ['Partitions/nebula-web/Network/Cookies']);
+    makeProfileTree(path.join(roaming, 'Flux AI'), ['Default/Network/Cookies']);
+
+    // Two different non-AI apps / WebView2 cache shells must stay OFF the homepage
+    makeProfileTree(path.join(roaming, 'DiskSweepFolder'), ['Default/Network/Cookies']);
+    const dsDir = path.join(tmp, 'ds-install');
+    fs.mkdirSync(path.join(dsDir, 'resources', 'app'), { recursive: true });
+    fs.writeFileSync(path.join(dsDir, 'DiskSweep.exe'), 'MZ');
+    fs.writeFileSync(path.join(dsDir, 'resources', 'app', 'package.json'), JSON.stringify({ name: 'disksweep', productName: 'DiskSweep', description: 'Fast disk cleanup utility' }));
+    makeProfileTree(path.join(roaming, 'DiskSweep'), ['Default/Network/Cookies']);
+    makeProfileTree(path.join(local, 'ollama app.exe', 'EBWebView'), ['Default/Network/Cookies']);
+
+    const core = new LoginHubCore(tmp);
+    try {
+      core.state.data.customTargets = [];
+      core.state.data.settings = {};
+      const all = await scanTargets(core.state, {
+        appData: roaming, localAppData: local, packagesRoot: null, shortcuts: [],
+        skipProcessRoots: true, programsRoots: [programs], includeUninstall: false, scanInstallDirs: true,
+      });
+
+      const qfItems = all.filter(t => !t.ignored && t.appDir.toLowerCase().startsWith(path.join(roaming, 'com.quillforge.nebula').toLowerCase()));
+      assert.ok(qfItems.length >= 2, 'unknown AI discovered from package.json description despite neutral bundle folder name');
+      assert.ok(qfItems.every(t => t.groupName === 'QuillForge'), 'groupName comes from productName in app.asar package.json: ' + qfItems.map(t => t.groupName).join(','));
+      assert.equal(new Set(qfItems.map(t => t.groupKey)).size, 1, 'all QuillForge partitions share ONE groupKey');
+      assert.ok(qfItems.every(t => t.exePath && t.exePath.toLowerCase() === fakeExe.toLowerCase()), 'exePath points to real product exe');
+      assert.ok(!qfItems.some(t => t.variantLabel.match(/[0-9a-f]{4}/i)), 'no raw hex hash suffix in labels');
+
+      // Pre-existing switch on one physical target id must survive generic grouping and be auto-selected
+      const switchedId = qfItems[0].id;
+      core.vault.data.sites = [{ id: 's-ai', domain: 'a.com', label: 'A', cookies: [{ domain: '.a.com', name: 'c', value: '1', path: '/' }] }];
+      core.state.setSwitch('s-ai', switchedId, true);
+
+      const snap = core.snapshot();
+      const names = snap.targets.map(t => t.name);
+      assert.ok(names.includes('QuillForge'), 'QuillForge appears on homepage by real productName');
+      assert.ok(names.includes('NebulaAI'), 'NebulaAI auto-detected by AI suffix name');
+      assert.ok(names.includes('Flux AI'), 'Flux AI auto-detected by standalone AI word');
+      assert.ok(!names.some(n => /DiskSweep|ollama/i.test(n)), 'non-AI cleaner and ollama webview cache stay off homepage');
+
+      const qfRow = snap.targets.find(t => t.name === 'QuillForge');
+      assert.equal(qfRow.id, switchedId, 'variant with existing enabled switch is auto-selected after grouping');
+      assert.equal(qfRow.switchesEnabledCount, 1);
+      const nbRow = snap.targets.find(t => t.name === 'NebulaAI');
+      assert.notEqual(nbRow.groupKey, qfRow.groupKey, 'different unknown AIs get distinct groupKeys');
+      void shortHash;
+    } finally {
+      core.dpapi.dispose();
+    }
+  } finally {
+    __clearDiscoveryCaches();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("generic AI scoring keeps word boundaries tight and handles camel/standalone AI tokens", () => {
+  const { scoreAiEvidence } = require('../src/server/lib/discovery');
+  for (const s of ['email-client', 'detail-viewer', 'main', 'THAI', 'openapi-tools', 'magpie', 'app.mangodisk.desktop', 'plumedrive']) {
+    assert.equal(scoreAiEvidence({ folder: s }).isAi, false, s + ' must NOT score as AI');
+  }
+  for (const s of ['NovaAI', 'Foo AI', 'boltai', 'ai.stellar.desktop', 'AiWriter', 'StellarAI']) {
+    assert.equal(scoreAiEvidence({ folder: s }).isAi, true, s + ' must score as AI');
+  }
+});
+
