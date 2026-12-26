@@ -3,7 +3,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
-const { spawn } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { runPowerShell } = require('./ps');
@@ -307,17 +307,27 @@ function findPackageRoot(extractDir, expectedVersion = '') {
   return exact;
 }
 
-// 生成纯 ASCII 的 PowerShell 更新脚本内容：路径与中文文件名全部通过环境变量 JSON 传入，彻底规避编码问题
-function buildApplyScript() {
-  return `
+// 生成纯 ASCII 的 PowerShell 更新脚本内容：路径与中文文件名全部以 UTF-8 Base64 内嵌解码，
+// 既兼容纯 ASCII 编码（PowerShell 5.1 任意默认编码都能跑），又不依赖继承环境变量（WMI 拉起的进程不继承父进程环境变量）。
+function buildApplyScript(values = null) {
+  const header = values
+    ? `
+function Read-Utf8B64($s) { return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)) }
+$env:LH_INSTALL_DIR = Read-Utf8B64 '${Buffer.from(String(values.installDir || ''), 'utf8').toString('base64')}'
+$env:LH_STAGING_DIR = Read-Utf8B64 '${Buffer.from(String(values.stagingDir || ''), 'utf8').toString('base64')}'
+$env:LH_OLD_PID = Read-Utf8B64 '${Buffer.from(String(values.oldPid || '0'), 'utf8').toString('base64')}'
+$env:LH_DATA_DIR = Read-Utf8B64 '${Buffer.from(String(values.dataDir || ''), 'utf8').toString('base64')}'
+$env:LH_UPDATE_LOG = Read-Utf8B64 '${Buffer.from(String(values.logFile || ''), 'utf8').toString('base64')}'
+$copyFiles = @((Read-Utf8B64 '${Buffer.from(String(values.copyFilesJoined || ''), 'utf8').toString('base64')}').Split([char]10) | Where-Object { $_ -ne '' })
+`
+    : '$copyFiles = @()\n';
+  return `${header}
 $ErrorActionPreference = 'Stop'
 $install = $env:LH_INSTALL_DIR
 $staging = $env:LH_STAGING_DIR
 $oldPid = [int]$env:LH_OLD_PID
 $dataDir = $env:LH_DATA_DIR
 $logFile = $env:LH_UPDATE_LOG
-$copyFiles = @()
-try { $copyFiles = @($env:LH_COPY_FILES | ConvertFrom-Json) } catch {}
 function Write-UpdLog($msg) {
   try { Add-Content -LiteralPath $logFile -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg) -Encoding UTF8 } catch {}
 }
@@ -356,9 +366,7 @@ try {
       $dstDir = Join-Path $install $dir
       if (Test-Path -LiteralPath $dstDir) {
         Copy-Item -LiteralPath $dstDir -Destination (Join-Path $backupDir $dir) -Recurse -Force -ErrorAction SilentlyContinue
-        if ($dir -ne 'extension') {
-          Get-ChildItem -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        Get-ChildItem -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
       }
       New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
       Copy-Item -Path (Join-Path $srcDir '*') -Destination $dstDir -Recurse -Force
@@ -387,7 +395,9 @@ try {
   $openUi = Join-Path $install 'scripts\\open-ui.ps1'
   $psExe = Join-Path $env:WINDIR 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
   if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
-  Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $openUi + '"')) -WorkingDirectory $install -WindowStyle Hidden
+  if (Test-Path -LiteralPath $openUi) {
+    & $psExe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $openUi
+  }
   Write-UpdLog "update complete"
 } catch {
   Write-UpdLog ("update failed: " + $_.Exception.Message)
@@ -395,18 +405,45 @@ try {
   try {
     $openUi2 = Join-Path $install 'scripts\\open-ui.ps1'
     if (Test-Path -LiteralPath $openUi2) {
-      Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $openUi2 + '"')) -WorkingDirectory $install -WindowStyle Hidden
+      & $psExe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $openUi2
     }
   } catch {}
 }
 `;
 }
 
+// 用 WMI Win32_Process.Create 拉起独立更新进程：父进程挂在系统 WmiPrvSE 服务下，
+// 不受 Node 退出、终端 Job Object 或 detached:true 对 powershell.exe 的 DETACHED_PROCESS 副作用影响。
+function launchUpdaterProcess(scriptPath, workDir) {
+  const psExe = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const psCmd = fs.existsSync(psExe) ? psExe : 'powershell.exe';
+  const cmdLine = `"${psCmd}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${scriptPath}"`;
+  const cmdB64 = Buffer.from(cmdLine, 'utf8').toString('base64');
+  const cwdB64 = Buffer.from(workDir, 'utf8').toString('base64');
+  const launcherScript = [
+    `$ProgressPreference = 'SilentlyContinue'`,
+    `$cmd = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${cmdB64}'))`,
+    `$cwd = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${cwdB64}'))`,
+    `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $cwd }`,
+    `if ($r.ReturnValue -ne 0) { throw ('WMI create failed: ' + $r.ReturnValue) }`,
+    `Write-Output ('PID=' + $r.ProcessId)`,
+  ].join('\n');
+  const encoded = Buffer.from(launcherScript, 'utf16le').toString('base64');
+  const out = execFileSync(psCmd, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+    encoding: 'utf8', timeout: 25000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  const m = out.match(/PID=(\d+)/);
+  const pid = m ? Number(m[1]) : 0;
+  if (!pid) throw new Error('更新辅助进程启动失败（未获取到进程 ID）');
+  return pid;
+}
+
 class Updater {
-  constructor({ currentVersion, installRoot, dataDir, getSettings }) {
+  constructor({ currentVersion, installRoot, dataDir, getSettings, pidToStop }) {
     this.currentVersion = String(currentVersion || '1.0.0');
     this.installRoot = installRoot;
     this.dataDir = dataDir;
+    this.pidToStop = Number(pidToStop) || process.pid;
     this.getSettings = getSettings || (() => ({}));
     this.state = {
       checking: false,
@@ -463,10 +500,12 @@ class Updater {
         this.state.notes = String(rel.body || '').slice(0, 4000);
         this.state.checkedAt = Date.now();
         this.state.error = '';
+        this.state.checking = false;
         return this.snapshot();
       } catch (err) {
         this.state.error = err.message || String(err);
         this.state.checkedAt = Date.now();
+        this.state.checking = false;
         return this.snapshot();
       } finally {
         this.state.checking = false;
@@ -488,16 +527,18 @@ class Updater {
     fs.mkdirSync(workRoot, { recursive: true });
     try {
       this.state.stage = '正在获取最新版本信息…';
-      const latest = await this.check({ force: true });
-      if (!latest.updateAvailable && !this._allowSameVersion) {
-        // 即使本地版本号相同/更新，也允许用户在 force 时重装；正常流程提示已是最新
-        const err = new Error(latest.error ? `检查更新失败：${latest.error}` : `当前已是最新版本（${this.currentVersion}）`);
+      const rel = await fetchJson(LATEST_RELEASE_API);
+      const expectedVersion = String(rel.tag_name || '').replace(/^v/i, '');
+      this.state.latestVersion = expectedVersion;
+      this.state.releaseUrl = rel.html_url || RELEASES_PAGE;
+      this.state.updateAvailable = compareVersions(expectedVersion, this.currentVersion) > 0;
+      this.state.checkedAt = Date.now();
+      if (this.state.updateAvailable === false) {
+        const err = new Error(`当前已是最新版本（${this.currentVersion}）`);
         err.code = 'ALREADY_UP_TO_DATE';
         throw err;
       }
 
-      const rel = await fetchJson(LATEST_RELEASE_API);
-      const expectedVersion = String(rel.tag_name || '').replace(/^v/i, '');
       const asset = pickAppAsset(rel.assets);
       if (!asset) {
         const err = new Error('该 Release 尚未上传 Windows 便携安装包（login-hub-windows-x64-v*.zip），请稍后再试或前往 Releases 页面查看。');
@@ -516,47 +557,36 @@ class Updater {
       extractZip(zipPath, extractDir);
       const pkg = findPackageRoot(extractDir, expectedVersion);
 
-      // 写更新脚本并校验纯 ASCII
-      const scriptText = buildApplyScript();
+      const logFile = path.join(this.dataDir, 'update.log');
+      const copyFiles = ['package.json', 'LICENSE', 'README.md', 'CHANGELOG.md', 'HANDOFF.md', '登录态网关.vbs', '后台运行.vbs'];
+      const scriptText = buildApplyScript({
+        installDir: path.resolve(this.installRoot),
+        stagingDir: path.resolve(pkg.dir),
+        oldPid: String(this.pidToStop),
+        dataDir: path.resolve(this.dataDir),
+        logFile: path.resolve(logFile),
+        copyFilesJoined: copyFiles.join('\n'),
+      });
       // eslint-disable-next-line no-control-regex
       if (/[^\x00-\x7F]/.test(scriptText)) throw new Error('内部更新脚本必须保持纯 ASCII');
       const scriptFile = path.join(workRoot, 'apply-update.ps1');
       fs.writeFileSync(scriptFile, scriptText, { encoding: 'ascii' });
 
-      const logFile = path.join(this.dataDir, 'update.log');
-      const copyFiles = ['package.json', 'LICENSE', 'README.md', 'CHANGELOG.md', 'HANDOFF.md', '登录态网关.vbs', '后台运行.vbs'];
-      const childEnv = {
-        ...process.env,
-        LH_INSTALL_DIR: path.resolve(this.installRoot),
-        LH_STAGING_DIR: path.resolve(pkg.dir),
-        LH_OLD_PID: String(process.pid),
-        LH_DATA_DIR: path.resolve(this.dataDir),
-        LH_UPDATE_LOG: path.resolve(logFile),
-        LH_COPY_FILES: JSON.stringify(copyFiles),
-      };
-
-      const psExe = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      const psCmd = fs.existsSync(psExe) ? psExe : 'powershell.exe';
-      const child = spawn(psCmd, [
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-        '-File', scriptFile,
-      ], {
-        cwd: workRoot,
-        env: childEnv,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      child.unref();
+      // 同步确认外部更新进程已由 WMI 拉起（返回真实 PID），避免“返回成功但脚本根本没启动”
+      const helperPid = launchUpdaterProcess(scriptFile, workRoot);
 
       this.state.stage = '更新包已就绪，即将重启网关并自动重开界面…';
       // 延时执行重启回调，确保 HTTP 200 响应先完整返回给前端
       setTimeout(() => {
         try { if (onRestartScheduled) onRestartScheduled(); } catch {}
       }, 1200).unref?.();
+      // 外部脚本完成后再由独立清理任务清理临时解压目录与压缩包（不在运行中的脚本内删自己）
       setTimeout(() => {
-        try { fs.rmSync(workRoot, { recursive: true, force: true }); } catch {}
+        try {
+          if (fs.existsSync(workRoot)) fs.rmSync(workRoot, { recursive: true, force: true });
+        } catch {}
       }, 3 * 60 * 1000).unref?.();
+      void helperPid;
 
       return { ok: true, restarting: true, version: expectedVersion, message: '更新包已下载并校验通过，网关将在数秒内重启并自动打开新界面（保险库与账号数据保持不变）。' };
     } catch (err) {
@@ -578,6 +608,7 @@ module.exports = {
   extractZip,
   findPackageRoot,
   safeJoinInside,
+  buildApplyScript,
   sha256Buffer,
   sha256File,
   downloadVerifiedAsset,

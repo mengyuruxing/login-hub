@@ -7,7 +7,7 @@
 ## 1. 项目概览
 
 - **项目**：登录态网关 · Login Hub（Windows 本地开源网关，MIT）。
-- **仓库**：<https://github.com/mengyuruxing/login-hub>（默认分支 `main`，版本 `1.1.0`）。
+- **仓库**：<https://github.com/mengyuruxing/login-hub>（默认分支 `main`，版本 `1.1.1`）。
 - **一句话**：像 Magpie 管理模型接口那样，用按 AI 分行的开关面板，把网站登录态按需「放入 / 取出」各个 AI 软件**自己的内置浏览器分区**，不用所有 AI 挤在同一个浏览器里。
 - **演示视频（已发布 B 站）**：<https://www.bilibili.com/video/BV1MXSYzSE7L/>（约 2 分 29 秒；演示数据全部为虚构测试 Cookie 与本地演示站点 `demo.test`，画面常驻「测试环境 · 虚构测试 Cookie」角标，B 站创作声明已勾选「含AI生成内容」）。
 - **核心特性**：官方 MV3 插件后台同步与零粘贴自动配对、按 AI 折叠行（一键开/关 + 展开多选批量）、同站多域归并与广告跟踪过滤、离线/在线双通道适配、运行中待生效队列、DPAPI 加密保险库、仅回环监听、提示词交给 AI、自动发现新 AI 且默认零授权。
@@ -22,7 +22,7 @@
 | `src/server/lib/siteCatalog.js` | 站点目录（含学习通/知网/学信网/慕课等）、`TRACKER_DOMAINS` 广告跟踪过滤、Cookie 归一化分组 |
 | `src/server/lib/sqliteStore.js` | Electron 分区 `Cookies` SQLite 离线读写（明文 / `v10` AES-256-GCM 自适应、BigInt Chromium 时间、单事务批量） |
 | `src/server/lib/adapter.js` | 双通道：在线 CDP（`Network.setCookies`/`getAllCookies`）与离线 SQLite，`applySitesBatch`/`revokeSitesBatch` |
-| `src/server/lib/updater.js` | 在线检查官方 Release（只读 GitHub API，缓存 10 分钟，PS `Invoke-RestMethod` 回退）、下载并强校验 `asset.digest`（SHA-256）、纯 Node `extractZip`（STORE/deflate、UTF-8 文件名、防 zip-slip）、`buildApplyScript`（纯 ASCII、经环境变量传路径，备份旧代码到 `data/update-backup-*`，绝不碰 `data/` 其余文件，最后调 `open-ui.ps1` 重开新窗口） |
+| `src/server/lib/updater.js` | 在线检查官方 Release（只读 GitHub API，缓存 10 分钟，PS `Invoke-RestMethod` 回退）、下载并强校验 `asset.digest`（SHA-256）、纯 Node `extractZip`（STORE/deflate、UTF-8 文件名、防 zip-slip）、`buildApplyScript`（纯 ASCII、路径与列表用 UTF-8 Base64 内嵌解码 + `.Split([char]10)`，严禁 `ConvertFrom-Json` 管道包数组；用 WMI `Win32_Process.Create` 独立拉起，严禁 `detached: true` 启动 powershell -File，否则 PS 5.1 在 DETACHED_PROCESS 下静默退出；备份旧代码到 `data/update-backup-*`，绝不碰 `data/` 其余文件，最后调 `open-ui.ps1` 重开新窗口） |
 | `src/server/lib/processCtl.js` / `procGuard.js` | 目标 AI 进程查找/关闭/拉起（支持 `processMatchMode: "userDataOnly"` 只按配置目录匹配独立引擎）；`listProcesses` 失败沿用最近快照；`procGuard` 保护网关自身 `ui-shell` 窗口、数据目录与服务端进程 |
 | `src/server/lib/discovery.js` | 扫描 `APPDATA`（Roaming）+ `LOCALAPPDATA`（Local）+ 匹配 AI 的 MSIX 包 + 运行进程 `--user-data-dir` + `extraScanRoots`；识别 `Partitions`、`Default/Profile`、`EBWebView`、根会话四种布局；`APP_NAME_MAP`/`AI_FOLDER_RE` 放行 AI、非 AI 杂项默认进可恢复「已忽略」；`offlinePreferred` 标记独立内核（OpenCode 新 CEF）；`resolveManualTargetEntries` 供手动添加复用 |
 | `src/server/lib/browserImport.js` | 12 类内置浏览器 + 自定义浏览器；ABE 检测、只读直读、`prepareAllDirect` 批量直读 |
@@ -33,7 +33,7 @@
 | `extension/` | 零构建 MV3 插件：`chrome.cookies` 后台同步、自动配对、端口探测、并发同步合并、CSP 出站锁死回环；`manifest.key` 固定本地 ID |
 | `src/ui/` | 原生 HTML/CSS/JS 界面（Magpie 骨架 + 苹果风）：折叠 AI 行、一键开/关、多选批量、统一「导入登录态」三标签页、设置项 |
 | `scripts/` | `deploy.ps1`、`open-ui.ps1`（优先用随包 `runtime\node.exe`）、`make-icon.js`、`package-extension.js`（支持可选 deflate）、`package-app.js`（便携本体包+固定 ID 扩展包+SHA256SUMS+迁移脚本）、`update-helper.ps1` / `update-helper.cmd`（纯 ASCII 老用户一次性迁移脚本）、`integration-test.js`、`extension-e2e.js` |
-| `tests/unit.test.js` | 28 条单元测试（v10 加解密、站点归并、跟踪过滤、procGuard、aiPrompt、自动配对策略、多布局扫描降噪、`userDataOnly` 进程匹配、`DB_LOCKED` 映射、`pending` 持久化恢复、`tick` 队列保留、运行时单飞保留旧态、updater 版本/选包/解压防穿越等） |
+| `tests/unit.test.js` | 29 条单元测试（v10 加解密、站点归并、跟踪过滤、procGuard、aiPrompt、自动配对策略、多布局扫描降噪、`userDataOnly` 进程匹配、`DB_LOCKED` 映射、`pending` 持久化恢复、`tick` 队列保留、运行时单飞保留旧态、updater 版本/选包/解压防穿越等） |
 | `ci/github-actions.yml` | CI 模板（windows-latest + Node 24 单元与集成测试）；因 OAuth 令牌缺 `workflow` scope 暂存 `ci/`，在 GitHub 网页复制到 `.github/workflows/ci.yml` 即可启用 |
 | `assets/demo.gif` | README 演示 GIF（960px / 12fps / 9.5 秒） |
 
@@ -51,7 +51,7 @@
 
 ```powershell
 # 改代码后先跑全量测试（默认需要 Windows + Node >= 22.14，推荐 24）
-npm test                     # 28 条单元测试
+npm test                     # 29 条单元测试
 npm run test:integration     # 9 条集成测试（自带合成 Chromium SQLite 沙盒与 HTTP 接口测试，不依赖本机预装软件）
 npm run test:extension       # 8 条真插件 E2E（隔离临时 Edge、隔离端口，不碰生产环境）
 

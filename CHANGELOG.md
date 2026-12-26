@@ -2,6 +2,18 @@
 
 本项目遵循语义化版本（Semantic Versioning）思路记录公开变更。
 
+## [1.1.1] - 2026-12-26
+
+### 修复：一键更新外部脚本在 Windows 下未实际执行的关键问题（全流程重启实测发现并修复）
+- **根因 1（致命）**：原外部更新脚本用 `child_process.spawn(..., { detached: true })` 启动 `powershell.exe`，Windows 下 `detached: true` 会附加 `DETACHED_PROCESS`（无控制台）标志，PowerShell 5.1 在该模式下用 `-File` 运行会直接以退出码 `0` 静默退出、一行脚本也不执行（表现为界面提示“正在重启”，旧进程未退出或文件未替换）。
+- **根因 2（文件漏拷）**：原脚本用 `@($json | ConvertFrom-Json)` 解析要复制的单文件列表，PowerShell 5.1 会把 JSON 数组整体作为单个管道对象再包一层，导致 `[string]$rel` 把多个文件名拼成一个带空格的不存在路径（`Test-Path` 为 false 被静默跳过），从而 `package.json`、`.vbs` 启动器等未被覆盖。
+- **修复方案**：
+  - 改用 **WMI `Win32_Process.Create`** 同步拉起更新辅助进程（父进程挂在系统 `WmiPrvSE.exe` 服务下，不受 Node 退出、终端/启动器 Job Object 退出清理或 `DETACHED_PROCESS` 副作用影响），同步拿到子进程 PID 确认拉起成功后才返回 HTTP 200；
+  - 脚本路径与中文文件名以 **UTF-8 Base64** 内嵌在纯 ASCII 脚本中解码（不依赖子进程继承环境变量），文件列表以换行分隔 Base64 + `.Split([char]10)` 解析，严格扁平数组；
+  - `src`、`scripts`、`extension`、`assets` 均先备份到 `data/update-backup-*` 再干净替换（清除可能残留的旧分片文件），随后调用 `open-ui.ps1` 重启后台并自动打开带新令牌的界面窗口；
+  - 顺手修正 `Updater.check()` 直接返回的 `snapshot()` 中 `checking` 状态未复位、以及 `apply()` 重复请求两次 `/releases/latest` 的小问题。
+- **端到端实测**：在完全隔离的临时安装目录启动真实旧网关并用插件接口生成真实 `vault.dpapi` / `ext-token.dpapi`，通过拦截 GitHub URL 走真实 `Updater.apply()` 完成下载→SHA-256→解压→旧进程退出→文件替换与备份→自动重开新后端与新窗口全流程：新 `/api/health` 报新版本、`vault.dpapi`/`ext-token.dpapi` 字节哈希不变、新窗口 `ui-shell` 打开且新令牌请求 `/api/state` 返回 200。
+
 ## [1.1.0] - 2026-12-26
 
 ### 新增：扫描兼容性大幅扩展（支持更多 AI 内置浏览器布局）
