@@ -2,6 +2,20 @@
 
 本项目遵循语义化版本（Semantic Versioning）思路记录公开变更。
 
+## [1.1.7] - 2026-12-26
+
+### 修复：v1.1.6 真实公网 E2E 发现的 `update-status.txt` 格式 bug
+
+- **根因**：更新脚本里 `$lines = @('state=' + $state, 'version=' + $targetVersion, ...)` 在 PowerShell 中逗号的优先级高于 `+`，整组被拼成一个空格分隔的字符串，`WriteAllLines` 只写了一行，前端按行解析 `state=` 永远拿不到 `success`/`failed`。
+- **修复**：改为 `@( ('state=' + $state) ('version=' + $targetVersion) ('time=' + ...) ('messageB64=' + $b64msg) )` 逐行数组；新增**真实 PowerShell 执行** `Write-UpdStatus` 的回归单测（校验写出 4 行 `key=value`、中文消息 Base64 可解码）。
+- **E2E 记录（v1.1.6 代码）**：隔离临时安装目录（v1.1.6 代码 + `package.json` 临时标为 1.1.3）经真实公网更新到 v1.1.6：apply HTTP 200（耗时 423 秒；源 1 `ghproxy.net` → 源 2 GitHub 官方直连（低速）→ 源 3 `gh-proxy.com` 下载成功，`mirrorUsed=gh-proxy.com`）；WMI 辅助脚本替换文件并重启，新 `/api/health` 与 `/api/state` 均为 1.1.6，`vault.dpapi` 解密语义一致、`ext-token.dpapi` 哈希不变、设置/开关/pending 保留、`update-backup-*` 已创建；唯一失败项为 `update-status.txt` 单行格式（即本版本修复的 bug）。
+
+### 验证记录（v1.1.7）
+
+- 本机 Windows 11 x64：`npm test` 44/44（新增 PowerShell 真实执行状态写入单测）、`npm run test:integration` 10/10、`npm run test:extension` 8/8。
+- 真实公网一键更新 E2E（v1.1.7 代码 + `package.json` 临时标为 1.1.3 → 公网最新 v1.1.7）：结果见下方补充记录。
+- 其余未覆盖范围同 v1.1.4 节。
+
 ## [1.1.6] - 2026-12-26
 
 ### 调优：把「持续低速换源」阈值从 24KB/s 提高到 64KB/s（v1.1.5 公网 E2E 实测）
@@ -13,7 +27,7 @@
 ### 验证记录（v1.1.6）
 
 - 本机 Windows 11 x64：`npm test` 43/43、`npm run test:integration` 10/10、`npm run test:extension` 8/8。
-- 真实公网一键更新 E2E（隔离临时安装目录，v1.1.6 代码 + `package.json` 临时标为 1.1.3 模拟旧版 → 公网最新 v1.1.6）：结果见下方补充记录。
+- 真实公网一键更新 E2E（隔离临时安装目录，v1.1.6 代码 + `package.json` 临时标为 1.1.3 模拟旧版 → 公网最新 v1.1.6）：**更新本身成功、状态文件校验失败**——apply HTTP 200（423 秒，最终源 `gh-proxy.com`），新版本 1.1.6 健康、保险库/令牌/设置/开关/pending 保留、备份已建；但 `update-status.txt` 被写成单行（见 v1.1.7 修复）。
 - 其余未覆盖范围同 v1.1.4 节。
 
 ## [1.1.5] - 2026-12-26
