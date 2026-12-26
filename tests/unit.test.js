@@ -767,3 +767,31 @@ test("manual target resolution supports Default-only, Partitions and root sessio
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("updater apply script is pure ASCII, splits file list without PS5.1 ConvertFrom-Json nesting and decodes Chinese paths via UTF-8 base64", () => {
+  const { buildApplyScript } = require('../src/server/lib/updater');
+  const { execFileSync } = require('node:child_process');
+  const installDir = 'D:\\测试目录\\登录态网关';
+  const dataDir = installDir + '\\data';
+  const copyList = ['package.json', 'LICENSE', 'README.md', '登录态网关.vbs', '后台运行.vbs'];
+  const text = buildApplyScript({
+    installDir, stagingDir: installDir + '\\staging', oldPid: '12345', dataDir,
+    logFile: dataDir + '\\update.log', copyFilesJoined: copyList.join('\n'),
+  });
+  assert.ok(![...text].some(c => c.charCodeAt(0) > 127), 'script must be pure ASCII');
+  assert.ok(!text.includes('ConvertFrom-Json'), 'must not use PS5.1 ConvertFrom-Json array wrapping');
+  assert.ok(text.includes('.Split([char]10)'), 'uses Split([char]10) for flat string array');
+
+  const cut = text.indexOf('$logFile = $env:LH_UPDATE_LOG') + '$logFile = $env:LH_UPDATE_LOG'.length;
+  const header = text.slice(0, cut);
+  const psScript = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n' + header + '\n[PSCustomObject]@{ i=$install; s=$staging; o=$oldPid; d=$dataDir; l=$logFile; c=$copyFiles } | ConvertTo-Json -Compress';
+  const enc = Buffer.from(psScript, 'utf16le').toString('base64');
+  const out = execFileSync('powershell.exe', ['-NoProfile', '-EncodedCommand', enc], { encoding: 'utf8', timeout: 20000 }).trim();
+  const j = JSON.parse(out);
+  assert.equal(j.i, installDir);
+  assert.equal(j.d, dataDir);
+  assert.equal(j.o, 12345);
+  assert.equal(j.l, dataDir + '\\update.log');
+  assert.equal(j.c.length, 5);
+  assert.deepEqual(j.c, copyList);
+});
