@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { runPowerShell } = require('./ps');
 const { shortHash } = require('./paths');
 const { DatabaseSync } = require('node:sqlite');
@@ -23,6 +24,8 @@ function safeCookieCount(cookieDb) {
 
 // 可选「精修覆盖层」：只用于美化已知软件的分组名/图标提示、特殊内核进程匹配参数或默认浏览器分区。
 // 注意：APP_NAME_MAP 不再是「能不能被发现/能不能上首页」的门槛！未列出的 AI 软件由下方通用规则自动识别。
+// WorkBuddy 只把 agent-browser-preview-webview 作为内置浏览器分区；其余 webview 是账号级组件，避免重复列出
+const WORKBUDDY_PARTITION_ALLOW = new RegExp('^' + ['agent', 'browser', 'preview', 'webview'].join('-') + '$', 'i');
 const APP_NAME_MAP = {
   'com.qodercn.app.stable': { name: 'Qoder CN', group: 'qoder-cn', groupName: 'Qoder CN', keywords: ['qoder'], exeHints: ['C:\\Qoder CN\\Qoder CN.exe', 'D:\\Qoder CN\\Qoder CN.exe', 'E:\\Qoder CN\\Qoder CN.exe'] },
   'qoder': { name: 'Qoder', group: 'qoder', groupName: 'Qoder', keywords: ['qoder'] },
@@ -36,10 +39,10 @@ const APP_NAME_MAP = {
   'minimax code': { name: 'MiniMax Code', group: 'minimax', groupName: 'MiniMax Code', keywords: ['minimax'], friendlyAliases: ['MiniMax'] },
   'codebuddy cn': { name: 'CodeBuddy CN', group: 'codebuddy-cn', groupName: 'CodeBuddy CN', preferredPart: 'genie-webview', keywords: ['codebuddy'], exeNameHints: ['codebuddy cn.exe', 'codebuddy.exe'], friendlyAliases: ['CodeBuddy CN'] },
   'codebuddy': { name: 'CodeBuddy', group: 'codebuddy', groupName: 'CodeBuddy', preferredPart: 'genie-webview', keywords: ['codebuddy'], exeNameHints: ['codebuddy.exe'], friendlyAliases: ['CodeBuddy'] },
-  'workbuddy': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy'] },
-  'workbuddy cn': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy CN', 'WorkBuddy'] },
-  'workbuddy code': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy Code', 'WorkBuddy'] },
-  'workbuddy-code': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy Code', 'WorkBuddy'] },
+  'workbuddy': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW },
+  'workbuddy cn': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy CN', 'WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW },
+  'workbuddy code': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy Code', 'WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW },
+  'workbuddy-code': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy Code', 'WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW },
   'trae cn': { name: 'Trae CN', group: 'trae-cn', groupName: 'Trae CN', keywords: ['trae'], friendlyAliases: ['Trae CN'] },
   'trae': { name: 'Trae', group: 'trae', groupName: 'Trae', keywords: ['trae'] },
   'ai.opencode.desktop': { name: 'OpenCode', group: 'opencode', groupName: 'OpenCode', keywords: ['opencode'] },
@@ -291,7 +294,19 @@ function scoreAiEvidence({ folder = '', productName = '', pkgName = '', descript
   return { score, isAi: score >= 40, reasons };
 }
 
-function findLocalStateDirs(appDir, maxDepth = 2) {
+// 判断一个目录本身是否直接包含 Chromium 系 Cookie 布局（不依赖 Local State，兼容只保留分区库的 CEF/WebView 应用）
+function hasChromiumCookieLayout(dir) {
+  try {
+    if (fs.existsSync(path.join(dir, 'Network', 'Cookies'))) return true;
+    if (fs.existsSync(path.join(dir, 'Default', 'Network', 'Cookies'))) return true;
+    for (const part of safeDirs(path.join(dir, 'Partitions'))) {
+      if (fs.existsSync(path.join(part, 'Network', 'Cookies'))) return true;
+    }
+  } catch {}
+  return false;
+}
+
+function findLocalStateDirs(appDir, maxDepth = 2, { allowLoose = false } = {}) {
   const found = [];
   const seen = new Set();
   const pushIf = d => {
@@ -299,10 +314,11 @@ function findLocalStateDirs(appDir, maxDepth = 2) {
     if (seen.has(key)) return;
     const ls = path.join(d, 'Local State');
     try {
-      if (!fs.existsSync(ls)) return;
-      const obj = safeFileJson(ls) || {};
+      const hasLs = fs.existsSync(ls);
+      if (!hasLs && !(allowLoose && hasChromiumCookieLayout(d))) return;
+      const obj = hasLs ? (safeFileJson(ls) || {}) : {};
       seen.add(key);
-      found.push({ dir: d, localStatePath: ls, hasEncryptedKey: Boolean(obj?.os_crypt?.encrypted_key) });
+      found.push({ dir: d, localStatePath: hasLs ? ls : '', hasEncryptedKey: Boolean(obj?.os_crypt?.encrypted_key) });
     } catch {}
   };
   const walk = (dir, depth) => {
@@ -316,6 +332,92 @@ function findLocalStateDirs(appDir, maxDepth = 2) {
   };
   walk(appDir, 0);
   return found;
+}
+
+// 通用目录层级：用户数据经常嵌套在 app/session/data/profile/EBWebView 等通用容器目录中，
+// 向上回溯到真正的软件目录，避免把 .workbuddy/app/session 误命名成 "app" 或把便携版 data 误命名成 "data"
+const GENERIC_CONTAINER_DIR_RE = /^(app|apps|data|userdata|user data|session|ebwebview|profile|profiles|runtime|storage|resources)$/i;
+
+function deriveEffectiveAppDir(lsDir, appDir) {
+  if (!GENERIC_CONTAINER_DIR_RE.test(path.basename(lsDir))) return appDir;
+  let cur = lsDir;
+  for (let i = 0; i < 4 && GENERIC_CONTAINER_DIR_RE.test(path.basename(cur)); i++) {
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return path.dirname(cur) === cur ? appDir : cur;
+}
+
+const HOME_SKIP_DIRS = new Set([
+  'appdata', 'application data', 'local settings', 'desktop', 'documents', 'downloads', 'pictures', 'music', 'videos',
+  'favorites', 'contacts', 'links', 'searches', 'saved games', 'onedrive', 'node_modules', '.git', '.npm', '.pnpm-store',
+  '.yarn', '.gradle', '.m2', '.nuget', '.cargo', '.rustup', '.venv', 'venv', '__pycache__', '.ssh', '.gnupg', '.aws',
+  '.azure', '.kube', '.docker', 'login-hub',
+]);
+
+// 扫描用户主目录下的隐藏配置目录（如 ~/.workbuddy、~/.config/<app>、~/.local/share/<app>、~/.cache/<app>）
+// 以及名称本身带 AI 证据的非隐藏目录。只把找到的目录交给后续 Local State / AI 特征打分，不直接判定为 AI。
+function collectHomeProfileAppDirs(homeDir) {
+  const dirs = [];
+  if (!homeDir || !fs.existsSync(homeDir)) return dirs;
+  for (const top of safeDirs(homeDir)) {
+    const name = path.basename(top);
+    const low = name.toLowerCase();
+    if (HOME_SKIP_DIRS.has(low) || low.startsWith('onedrive')) continue;
+    if (low === '.config' || low === '.local') {
+      const container = low === '.local' ? path.join(top, 'share') : top;
+      for (const sub of safeDirs(container)) {
+        if (HOME_SKIP_DIRS.has(path.basename(sub).toLowerCase())) continue;
+        dirs.push(sub);
+      }
+      continue;
+    }
+    if (low === '.cache') {
+      for (const sub of safeDirs(top)) {
+        if (HOME_SKIP_DIRS.has(path.basename(sub).toLowerCase())) continue;
+        dirs.push(sub);
+      }
+      continue;
+    }
+    if (low.startsWith('.')) {
+      dirs.push(top);
+      continue;
+    }
+    // 非隐藏的 home 顶层目录仅在其名称本身具有 AI 证据时扫描（避免误扫 Documents/Downloads 等大目录）
+    if (scoreAiEvidence({ folder: name }).isAi) dirs.push(top);
+  }
+  return dirs;
+}
+
+function collectProgramDataAppDirs(programData) {
+  if (!programData || !fs.existsSync(programData)) return [];
+  const skip = new Set(['microsoft', 'windows', 'windows defender', 'windows nt', 'package cache', 'application data', 'usoshared', 'microsoft update', 'microsoft help', 'temp', 'system32', 'packages']);
+  return safeDirs(programData).filter(d => !skip.has(path.basename(d).toLowerCase()));
+}
+
+// 便携版 / 绿色版 AI 常把 Chromium 用户数据放在 exe 同目录或 data/userdata/profile 子目录中
+function collectExeAdjacentDataDirs(exeInfos, dirExeHintMap) {
+  const out = [];
+  const seen = new Set();
+  for (const info of exeInfos || []) {
+    const exe = info && info.exePath;
+    if (!exe || isSharedOrUnsuitableExe(exe)) continue;
+    const exeDir = path.dirname(exe);
+    for (const cand of [exeDir, path.join(exeDir, 'data'), path.join(exeDir, 'userdata'), path.join(exeDir, 'user-data'), path.join(exeDir, 'profile'), path.join(exeDir, 'resources', 'data')]) {
+      const key = normKey(cand);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        if (!fs.existsSync(cand) || !fs.statSync(cand).isDirectory() || isSystemWebView2Path(cand)) continue;
+        const marker = fs.existsSync(path.join(cand, 'Local State')) || fs.existsSync(path.join(cand, 'EBWebView')) || hasChromiumCookieLayout(cand);
+        if (!marker) continue;
+        out.push(cand);
+        if (dirExeHintMap) dirExeHintMap.set(key, info);
+      } catch {}
+    }
+  }
+  return out;
 }
 
 // 收集一个 Chromium user-data 根目录（含 Local State 的目录）下的所有可写 Cookie 会话：
@@ -881,13 +983,13 @@ function cleanVariantLabel(entry, meta = {}, groupMeta = {}) {
   try { return decodeURIComponent(partName).slice(0, 40); } catch { return partName.slice(0, 40); }
 }
 
-// 从运行中进程命令行提取自定义 --user-data-dir / --root-cache-path（便携版、绿色版、AI 独立拉起的浏览器配置）
+// 从运行中进程命令行提取自定义 --user-data-dir / --root-cache-path / --profile-dir / --data-dir（便携版、绿色版、AI 独立拉起的浏览器配置）
 function extractUserDataDirsFromProcesses(procs) {
   const hints = new Map();
   for (const p of procs || []) {
     const cmd = String(p?.CommandLine || '');
     if (!cmd || /login-hub|ui-shell|capture-profile/i.test(cmd)) continue;
-    const rx = /--(?:user-data-dir|root-cache-path)(?:=|\s+)"([^"]+)"|--(?:user-data-dir|root-cache-path)(?:=|\s+)([^"\s]+)/gi;
+    const rx = /--(?:user-data-dir|root-cache-path|profile-dir|data-dir)(?:=|\s+)"([^"]+)"|--(?:user-data-dir|root-cache-path|profile-dir|data-dir)(?:=|\s+)([^"\s]+)/gi;
     let m;
     while ((m = rx.exec(cmd))) {
       const dir = (m[1] || m[2] || '').trim();
@@ -1048,7 +1150,7 @@ function pickGroupPresentation(members, clusterMeta) {
     // 选一个最干净、最短的目录名来展示（避免拿 LocalState / browser-profile-xxx 当软件名）
     const folderNames = members.map(m => m.displayFolderName || m.folderName).filter(f => f && !/^(localstate|session|user data|userdata|ebwebview)$/i.test(f));
     const chosenFolder = (folderNames.length ? folderNames : [members[0].folderName]).sort((a, b) => a.length - b.length)[0];
-    finalGroupName = humanizeFolderName(chosenFolder);
+    finalGroupName = humanizeFolderName(String(chosenFolder || '').replace(/^\.+/, ''));
   }
 
   if (!finalGroupKey) {
@@ -1092,7 +1194,7 @@ function disambiguateVariantLabels(nextTargets, appData, localAppData) {
       else if (normRootLocal && normKey(t.appDir).startsWith(normRootLocal + '\\')) hints.push('Local 目录');
       else hints.push('自定义目录');
       if (t.folderName && slugifyKey(t.folderName) !== slugifyKey(t.groupName)) {
-        hints.push(humanizeFolderName(t.folderName));
+        hints.push(humanizeFolderName(String(t.folderName || '').replace(/^\.+/, '')));
       }
       return [...new Set(hints.filter(Boolean))];
     };
@@ -1143,6 +1245,9 @@ async function scanTargets(state, opts = {}) {
   const appData = opts.appData !== undefined ? opts.appData : env.APPDATA;
   const localAppData = opts.localAppData !== undefined ? opts.localAppData : env.LOCALAPPDATA;
   const isDefaultAppData = opts.appData === undefined && opts.localAppData === undefined;
+  // 仅在真实默认环境（或测试显式传入）时扫描用户主目录隐藏配置与 ProgramData；测试使用临时 appData 时不会误扫本机真实数据
+  const homeDir = opts.homeDir !== undefined ? opts.homeDir : (isDefaultAppData ? (env.USERPROFILE || env.HOME || os.homedir()) : '');
+  const programData = opts.programData !== undefined ? opts.programData : (isDefaultAppData ? (env.ProgramData || env.PROGRAMDATA || 'C:\\ProgramData') : '');
   const packagesRoot = opts.packagesRoot !== undefined ? opts.packagesRoot : (localAppData ? path.join(localAppData, 'Packages') : null);
   const shortcuts = opts.shortcuts !== undefined ? opts.shortcuts : await loadShortcutApps(Boolean(opts.forceShortcutReload));
 
@@ -1231,6 +1336,23 @@ async function scanTargets(state, opts = {}) {
     }
   }
 
+  // 其他电脑上的 AI 不一定把数据放在 AppData\Roaming / Local 顶层：补扫
+  // 1) 用户主目录隐藏配置（~/.workbuddy/app/session、~/.config/<app>、~/.local/share/<app> 等）
+  // 2) ProgramData 下应用目录
+  // 3) 便携版 exe 同目录 / data / userdata / profile 子目录
+  const looseScanRoots = new Set();
+  const addLooseRoot = d => {
+    if (!d) return;
+    const key = normKey(d);
+    if (looseScanRoots.has(key)) return;
+    try { if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) return; } catch { return; }
+    looseScanRoots.add(key);
+    extraUserDataDirs.push(d);
+  };
+  for (const d of collectHomeProfileAppDirs(homeDir)) addLooseRoot(d);
+  for (const d of collectProgramDataAppDirs(programData)) addLooseRoot(d);
+  for (const d of collectExeAdjacentDataDirs(exeIndex.infos, dirExeHintMap)) addLooseRoot(d);
+
   const prevTargets = state.data.targets || {};
   const candidates = new Map();
   const physicalOwner = new Map();
@@ -1264,30 +1386,36 @@ async function scanTargets(state, opts = {}) {
 
   for (const appDir of appDirs) {
     const folder = path.basename(appDir);
+    const folderKey = folder.toLowerCase().replace(/^\.+/, '');
     if (folder.toLowerCase().includes('login-hub')) continue;
-    const meta = APP_NAME_MAP[folder.toLowerCase()] || {};
+    const meta = APP_NAME_MAP[folder.toLowerCase()] || APP_NAME_MAP[folderKey] || {};
+    const loose = looseScanRoots.has(normKey(appDir));
 
-    for (const lsInfo of findLocalStateDirs(appDir, 2)) {
+    for (const lsInfo of findLocalStateDirs(appDir, loose ? 3 : 2, { allowLoose: loose })) {
       if (isSystemWebView2Path(lsInfo.dir)) continue;
       const lsBase = path.basename(lsInfo.dir).toLowerCase();
       let effectiveAppDir = appDir;
       let effectiveFolder = folder;
       let displayFolderName = folder;
-      if (/^(user data|session|ebwebview|userdata)$/.test(lsBase)) {
-        effectiveAppDir = path.dirname(lsInfo.dir);
-        if (path.basename(effectiveAppDir).toLowerCase() !== folder.toLowerCase()) {
-          effectiveFolder = path.basename(effectiveAppDir);
-          displayFolderName = effectiveFolder;
-        }
-      } else if (lsBase === 'localstate') {
+      if (lsBase === 'localstate') {
         // MSIX 包的 ...\Packages\<PkgFamily>\LocalState
         effectiveAppDir = path.dirname(lsInfo.dir);
         const pkgBase = path.basename(effectiveAppDir).split('_')[0];
         effectiveFolder = pkgBase;
         displayFolderName = pkgBase;
+      } else if (GENERIC_CONTAINER_DIR_RE.test(lsBase)) {
+        const derived = deriveEffectiveAppDir(lsInfo.dir, appDir);
+        if (normKey(derived) !== normKey(appDir)) {
+          effectiveAppDir = derived;
+          const derivedFolder = path.basename(derived);
+          if (derivedFolder && derivedFolder.toLowerCase() !== folder.toLowerCase()) {
+            effectiveFolder = derivedFolder;
+            displayFolderName = derivedFolder;
+          }
+        }
       }
 
-      const effMeta = APP_NAME_MAP[effectiveFolder.toLowerCase()] || meta;
+      const effMeta = APP_NAME_MAP[effectiveFolder.toLowerCase()] || APP_NAME_MAP[effectiveFolder.toLowerCase().replace(/^\.+/, '')] || meta;
       const groupMeta = effMeta.group ? effMeta : (meta.group ? meta : effMeta);
       const pkgHintName = packageMetaByDir.get(normKey(appDir)) || packageMetaByDir.get(normKey(lsInfo.dir)) || (lsBase === 'localstate' ? displayFolderName : '');
 
@@ -1310,12 +1438,13 @@ async function scanTargets(state, opts = {}) {
 
       const folderBrandSlug = brandSlugFromString(effectiveFolder);
       const descInfo = bestMatch?.info || null;
-      const partitionNames = safeDirs(path.join(lsInfo.dir, 'Partitions')).map(d => path.basename(d));
+      const partAllow = (effMeta && effMeta.partitionAllow) || (meta && meta.partitionAllow) || null;
+      const partitionNames = safeDirs(path.join(lsInfo.dir, 'Partitions')).map(d => path.basename(d)).filter(n => !partAllow || partAllow.test(n));
       const aiResult = scoreAiEvidence({
         folder: pkgHintName && (lsBase === 'localstate' || /^packages$/i.test(path.basename(path.dirname(appDir)))) ? pkgHintName : folder,
         productName: descInfo?.productName || '',
         pkgName: descInfo?.pkgName || '',
-        description: descInfo?.description || '',
+        description: [descInfo?.description, descInfo?.peDesc].filter(Boolean).join(' '),
         keywords: descInfo?.keywords || [],
         exeName: descInfo ? descInfo.baseName.replace(/\.exe$/i, '') : (procExe ? path.basename(procExe, '.exe') : ''),
         shortcutLabels: descInfo?.labels || [],
@@ -1359,7 +1488,7 @@ async function scanTargets(state, opts = {}) {
         // 尝试匹配卸载项里的软件显示名（对非 Electron 原生壳 AI 特别有用）
         const fCompact = normCompact(effectiveFolder);
         const unHit = (exeIndex.uninstallEntries || []).find(u => u.key && u.key.length >= 3 && (u.key === fCompact || u.info.baseKey === fCompact));
-        appLabel = unHit ? unHit.info.uninstallProd : (peDescOnly || humanizeFolderName(displayFolderName));
+        appLabel = unHit ? unHit.info.uninstallProd : (peDescOnly || humanizeFolderName(String(displayFolderName || '').replace(/^\.+/, '')));
       }
       if (!appLabel) appLabel = humanizeFolderName(effectiveFolder) || effectiveFolder;
 
@@ -1372,6 +1501,7 @@ async function scanTargets(state, opts = {}) {
 
       for (const entry of collectCookieDbEntries(lsInfo.dir)) {
         const { partName, cookieDb, isRootSession } = entry;
+        if (partAllow && !isRootSession && !entry.profileDir && partName && !partAllow.test(partName)) continue;
         const id = 't_' + shortHash(cookieDb.toLowerCase());
         const physKey = canonicalPath(cookieDb);
 

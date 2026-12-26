@@ -88,6 +88,13 @@ async function evalInClient(client, expression) {
     if (!wc) throw new Error('未找到自研插件 Service Worker');
     await wc.send('Runtime.enable');
 
+    // 等待 Service Worker 启动自动配对落盘后再切到隔离测试端口，避免延迟保存把 bridgeUrl 写回默认 18765 误连本机真实网关
+    for (let i = 0; i < 20; i++) {
+      const cur = await evalInClient(wc, `chrome.storage.local.get(['pairToken']).then(x => x)`).catch(() => ({}));
+      if (cur && cur.pairToken) break;
+      await sleep(300);
+    }
+
     // Point bridgeUrl to temporary test server and clear pairToken to verify ZERO-TOUCH auto pairing
     await evalInClient(wc, `chrome.storage.local.set({ bridgeUrl: ${JSON.stringify('http://127.0.0.1:' + realHubPort)}, pairToken: '', lastSyncAt: 0 })`);
 
