@@ -1273,6 +1273,41 @@ test("downloadVerifiedAsset switches away from a mirror that answers fast but tr
   }
 });
 
+test("buildApplyScript 的 Write-UpdStatus 在真实 PowerShell 中写出 4 行 key=value（修复逗号优先级把多行拼成一行）", () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const { buildApplyScript } = require('../src/server/lib/updater');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lh-status-ps-'));
+  try {
+    const statusFile = path.join(tmp, 'update-status.txt');
+    const script = buildApplyScript({ installDir: tmp, stagingDir: tmp, oldPid: '1', dataDir: tmp, logFile: path.join(tmp, 'update.log'), copyFilesJoined: 'package.json', statusFile, expectedVersion: '1.1.7' });
+    const m = script.match(/function Write-UpdStatus\([\s\S]*?\r?\n\}/);
+    assert.ok(m, 'Write-UpdStatus function present in generated script');
+    const msg = '覆盖失败：拒绝访问（权限不足）';
+    const msgB64 = Buffer.from(msg, 'utf8').toString('base64');
+    const harness = [
+      `$statusFile = '${statusFile.replace(/'/g, "''")}'`,
+      "$targetVersion = '1.1.7'",
+      m[0],
+      `Write-UpdStatus 'failed' ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${msgB64}')))`,
+    ].join('\n');
+    const harnessFile = path.join(tmp, 'harness.ps1');
+    fs.writeFileSync(harnessFile, harness, 'ascii');
+    execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', harnessFile], { windowsHide: true, timeout: 30000 });
+    const lines = fs.readFileSync(statusFile, 'utf8').split(/\r?\n/).filter(Boolean);
+    assert.equal(lines.length, 4, 'status file must have 4 lines, got: ' + lines.join(' | '));
+    assert.equal(lines[0], 'state=failed');
+    assert.equal(lines[1], 'version=1.1.7');
+    assert.ok(/^time=\d+$/.test(lines[2]));
+    assert.equal(lines[3], 'messageB64=' + msgB64);
+    assert.equal(Buffer.from(lines[3].slice('messageB64='.length), 'base64').toString('utf8'), msg);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("Updater snapshot exposes mirror mode and decodes Chinese failure message from update-status.txt", () => {
   const fs = require('node:fs');
   const os = require('node:os');
