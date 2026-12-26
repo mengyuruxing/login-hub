@@ -671,7 +671,7 @@ function shortMirrorLabel(urlOrPrefix, mirrorPref = 'auto') {
 }
 
 // 自动测速选源 + 失败自动换镜像 + 每个源都强校验 SHA-256（坏包/篡改包/持续低速直接换下一个源，绝不安装）
-async function downloadVerifiedAsset(asset, destFile, { sha256 = '', onProgress, onDetail, mirrorPref = 'auto', fetchImpl, probeImpl, probeTimeoutMs = 6000, stallMs = 20000, minSpeedBps = 24 * 1024, speedGraceMs = 20000 } = {}) {
+async function downloadVerifiedAsset(asset, destFile, { sha256 = '', onProgress, onDetail, mirrorPref = 'auto', fetchImpl, probeImpl, probeTimeoutMs = 6000, stallMs = 20000, minSpeedBps = 64 * 1024, speedGraceMs = 20000 } = {}) {
   const expected = String(sha256 || shaOfAsset(asset) || '').toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(expected)) {
     const err = new Error('未能获得可信的 SHA-256 摘要（官方源与镜像交叉核对均不足），已拒绝下载安装，请前往 Releases 手动下载');
