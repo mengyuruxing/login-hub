@@ -465,25 +465,48 @@
     return `<button class="ios-switch" role="switch" aria-checked="${on}" data-action="setting-switch" data-field="${esc(id)}"><span class="knob"></span></button>`;
   }
 
+  function progressBarHtml(u) {
+    const pct = typeof u.progress === 'number' ? Math.max(0, Math.min(100, u.progress)) : null;
+    const mb = b => (Number(b || 0) / (1024 * 1024)).toFixed(1);
+    const spd = u.speedBps > 0 ? `${(u.speedBps / (1024 * 1024)).toFixed(1)} MB/s` : '';
+    return `<div style="background:var(--bg-3,#eef0f5);border-radius:999px;height:8px;overflow:hidden;margin:8px 0 6px">
+        <div style="height:100%;background:var(--accent,#4f7cff);width:${pct !== null ? pct : 8}%;transition:width .25s"></div>
+      </div>
+      <div style="font-size:0.76rem;color:var(--text-3)">${pct !== null ? `${pct}% · ` : ''}${mb(u.downloadedBytes)}${u.totalBytes ? '/' + mb(u.totalBytes) : ''} MB${spd ? ' · ' + spd : ''}${u.mirrorUsed ? ' · 当前源：' + esc(u.mirrorUsed) : ''}</div>`;
+  }
+
+  function lastResultHtml(u) {
+    const r = u.lastResult;
+    if (!r || r.state === 'installing') return '';
+    if (r.state === 'failed') return `<div style="color:var(--orange);font-size:0.78rem;margin-bottom:6px">上次后台更新未完成：${esc(r.message || '未知原因')}（已尽量恢复原程序；详情见 data/update.log）</div>`;
+    if (r.state === 'success') return `<div style="color:var(--text-3);font-size:0.76rem;margin-bottom:6px">上次更新已于 ${r.time ? esc(fmtTime(r.time)) : ''} 完成文件替换${r.version ? '（v' + esc(r.version) + '）' : ''}</div>`;
+    return '';
+  }
+
   function updateBoxHtml() {
     const u = (S.data && S.data.updateInfo) || {};
-    if (u.stage) return `<div class="callout" style="margin:0">${esc(u.stage)}</div>`;
-    if (u.checking) return '<span style="color:var(--text-2)">正在向 GitHub 查询最新版本…</span>';
+    const lastHtml = lastResultHtml(u);
+    if (u.stage) return `<div class="callout" style="margin:0">${esc(u.stage)}${progressBarHtml(u)}</div>${lastHtml}`;
+    if (u.checking) return '<span style="color:var(--text-2)">正在查询最新版本（GitHub 官方与镜像源并发查询）…</span>';
+    if (u.error) {
+      return `<span style="color:var(--orange)">上次检查未完成：${esc(u.error)}</span><div style="font-size:0.76rem;color:var(--text-3);margin-top:4px">可再点一次「检查更新」；若 GitHub 直连受限，默认会自动尝试镜像元数据，也可切换下方下载源偏好。</div>${lastHtml}`;
+    }
     if (u.updateAvailable) {
       const assetNote = u.hasPackageAsset
-        ? '官方便携安装包已就绪，点击右侧「一键更新」即可自动下载、校验并覆盖更新（保留全部登录态数据）。'
+        ? (u.assetDigestTrusted === false
+          ? '该 Release 的安装包暂时无法获得可信的 SHA-256 摘要（官方源与镜像交叉核对不足），为避免安装被篡改的包，一键更新已禁用；请稍后重新检查或前往 Releases 页面手动下载。'
+          : '便携安装包已就绪，点击右侧「一键更新」会自动测速选择最快可用镜像下载、强校验 SHA-256 后覆盖更新（保留全部登录态数据）。')
         : '该 Release 暂未上传 Windows 便携安装包，请点下方链接前往 Releases 页面查看。';
       return `<div style="color:var(--green);font-weight:600;margin-bottom:4px">发现新版本 v${esc(u.latestVersion)}（当前 v${esc(u.currentVersion || '')}）</div>
-        <div style="color:var(--text-2);margin-bottom:8px">${esc(assetNote)}</div>
-        <div><a href="${esc(u.releaseUrl || 'https://github.com/mengyuruxing/login-hub/releases/latest')}" target="_blank" rel="noreferrer">查看 Release 更新日志 ↗</a></div>`;
-    }
-    if (u.error) {
-      return `<span style="color:var(--orange)">上次检查未完成：${esc(u.error)}</span><div style="font-size:0.76rem;color:var(--text-3);margin-top:4px">若网络访问 GitHub 较慢或受限，可稍后再点「检查更新」。</div>`;
+        <div style="color:var(--text-2);margin-bottom:6px">${esc(assetNote)}</div>
+        ${u.sourceLabel ? `<div style="font-size:0.76rem;color:var(--text-3);margin-bottom:6px">版本信息来源：${esc(u.sourceLabel)}</div>` : ''}
+        <div><a href="${esc(u.releaseUrl || 'https://github.com/mengyuruxing/login-hub/releases/latest')}" target="_blank" rel="noreferrer">查看 Release 更新日志 ↗</a></div>${lastHtml}`;
     }
     if (u.checkedAt) {
-      return `<span style="color:var(--green)">✓ 当前已是最新版本</span><span style="font-size:0.78rem;color:var(--text-3);margin-left:8px">检查时间 ${esc(fmtTime(u.checkedAt))}</span>`;
+      return `<span style="color:var(--green)">✓ 当前已是最新版本</span><span style="font-size:0.78rem;color:var(--text-3);margin-left:8px">检查时间 ${esc(fmtTime(u.checkedAt))}</span>
+        ${u.sourceLabel ? `<div style="font-size:0.76rem;color:var(--text-3);margin-top:4px">检查来源：${esc(u.sourceLabel)}</div>` : ''}${lastHtml}`;
     }
-    return '<span>尚未检查过更新。你可以随时点击右侧「检查更新」手动查询 GitHub Releases。</span>';
+    return `<span>尚未检查过更新。你可以随时点击右侧「检查更新」手动查询。</span>${lastHtml}`;
   }
 
   function renderUpdateBox() {
@@ -492,8 +515,9 @@
     box.innerHTML = updateBoxHtml();
     const u = S.data.updateInfo || {};
     const btnApply = document.getElementById('btnApplyUpdate');
-    if (btnApply) btnApply.style.display = (u.updateAvailable && u.hasPackageAsset) ? '' : 'none';
-    if (!btnApply && u.updateAvailable && u.hasPackageAsset && S.view === 'settings') {
+    const canApply = Boolean(u.updateAvailable && u.hasPackageAsset && u.assetDigestTrusted !== false);
+    if (btnApply) btnApply.style.display = canApply ? '' : 'none';
+    if (!btnApply && canApply && S.view === 'settings') {
       // 让右侧出现「一键更新」按钮
       renderSettingsPage();
     }
@@ -503,30 +527,47 @@
     openModal({
       title: `一键更新到 v${u.latestVersion} 并重启网关？`,
       bodyHtml: `
-        <p style="color:var(--text-2);line-height:1.7">网关会自动下载官方安装包并校验 SHA-256，替换程序文件后重启后台服务，并<strong>自动关闭旧界面窗口、打开带新令牌的新窗口</strong>。</p>
+        <p style="color:var(--text-2);line-height:1.7">网关会自动测速选择可用下载源（官方或镜像）下载安装包并强校验 SHA-256（校验失败会自动换源），替换程序文件后重启后台服务，并<strong>自动关闭旧界面窗口、打开带新令牌的新窗口</strong>。</p>
         <div class="callout" style="margin:10px 0">你的保险库（<code>vault.dpapi</code>）、插件配对令牌、已导入的网站账号、AI 开关配置和待生效队列都在 <code>data/</code> 目录中，<strong>完全不受影响</strong>；旧代码也会自动备份到 <code>data/update-backup-*</code>。</div>
+        <div id="applyLiveProgress" style="margin:8px 0;min-height:22px;font-size:0.84rem;color:var(--text-2)"></div>
         <label class="check-line"><input type="checkbox" id="updConfirmCheck"><span>我已了解更新过程中后台会短暂重启并自动重开界面</span></label>`,
       footHtml: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" id="applyUpdateOk">立即更新</button>`,
       onMount: () => {
         const okBtn = document.getElementById('applyUpdateOk');
+        let pollTimer = null;
+        const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
         okBtn.addEventListener('click', async () => {
           if (!document.getElementById('updConfirmCheck').checked) { toast('请先勾选确认项', 'error'); return; }
           okBtn.disabled = true;
-          okBtn.textContent = '正在下载并校验…';
-          if (S.data.updateInfo) S.data.updateInfo.stage = '正在下载官方安装包并校验 SHA-256（约 30MB，请稍候）…';
+          okBtn.textContent = '正在自动选源下载并校验…';
+          const box = document.getElementById('applyLiveProgress');
+          if (box) box.textContent = '正在获取版本信息并测速选择最快下载源…';
+          stopPoll();
+          pollTimer = setInterval(async () => {
+            try {
+              const r = await api('/api/update/status');
+              const pu = r.updateInfo || {};
+              const b = document.getElementById('applyLiveProgress');
+              if (b) b.innerHTML = `<div>${esc(pu.stage || '正在准备更新…')}</div>${pu.downloadedBytes || pu.progress ? progressBarHtml(pu) : ''}`;
+            } catch {}
+          }, 700);
           try {
             const r = await api('/api/update/apply', 'POST', { confirmed: true });
+            stopPoll();
             openModal({
               title: `正在更新到 v${r.version} 并重启`,
               bodyHtml: `<div class="loading-state"><div class="spinner"></div><span>${esc(r.message || '网关正在重启…')}</span></div>
-                <p style="font-size:0.84rem;color:var(--text-2);margin-top:10px">旧窗口会自动关闭并弹出新的网关窗口；若几秒后没有弹出，请双击桌面的「登录态网关」图标。</p>`,
+                <p style="font-size:0.84rem;color:var(--text-2);margin-top:10px">${r.mirrorUsed ? `实际下载源：${esc(r.mirrorUsed)}。` : ''}旧窗口会自动关闭并弹出新的网关窗口；若几秒后没有弹出，请双击桌面的「登录态网关」图标。</p>`,
               footHtml: '<button class="btn" data-action="close-modal">知道了</button>',
             });
           } catch (err) {
-            if (S.data.updateInfo) S.data.updateInfo.stage = '';
+            stopPoll();
+            if (S.data.updateInfo) { S.data.updateInfo.stage = ''; S.data.updateInfo.progress = null; }
             okBtn.disabled = false;
-            okBtn.textContent = '立即更新';
-            toast(err.message || '更新失败', 'error', 7000);
+            okBtn.textContent = '重试更新';
+            const b = document.getElementById('applyLiveProgress');
+            if (b) b.innerHTML = `<div style="color:var(--orange)">${esc(err.message || '更新失败')}</div>`;
+            toast(err.message || '更新失败', 'error', 8000);
           }
         });
       },
@@ -606,8 +647,25 @@
       <div class="settings-group" id="updateGroup">
         <div class="settings-group-title">版本与更新</div>
         <div class="setting-row">
-          <div><div class="setting-label">启动时自动检查新版本</div><div class="setting-desc">仅向 GitHub API 发起只读版本查询，绝不自动下载或安装；只有你点击确认后才会下载并更新</div></div>
+          <div><div class="setting-label">启动时自动检查新版本</div><div class="setting-desc">只读查询官方与镜像源判断有无更新（API 限流时自动切换官方网页 / 镜像），绝不自动下载或安装；只有你确认后才下载并更新</div></div>
           ${iosSwitchHtml('autoCheckUpdate', s.autoCheckUpdate !== false)}
+        </div>
+        <div class="setting-row" style="align-items:flex-start">
+          <div style="flex:1;min-width:0">
+            <div class="setting-label">下载源与镜像策略</div>
+            <div class="setting-desc">默认自动测速选择最快可用源；任一源超时或 SHA-256 不一致会自动换下一个源，绝不安装未通过校验的包</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;min-width:230px">
+            <select class="select" data-change="updateMirror" style="min-width:210px">
+              <option value="auto" ${(!s.updateMirror || s.updateMirror === 'auto') ? 'selected' : ''}>自动选择镜像（推荐）</option>
+              <option value="official" ${s.updateMirror === 'official' ? 'selected' : ''}>仅 GitHub 官方直连</option>
+              <option value="custom" ${(s.updateMirror && s.updateMirror !== 'auto' && s.updateMirror !== 'official') ? 'selected' : ''}>自定义镜像优先</option>
+            </select>
+            <div style="display:${(s.updateMirror && s.updateMirror !== 'auto' && s.updateMirror !== 'official') ? 'flex' : 'none'};gap:6px" id="customMirrorRow">
+              <input class="input" id="customMirrorInput" style="width:170px;font-size:0.76rem" placeholder="https://..." value="${(s.updateMirror && s.updateMirror !== 'auto' && s.updateMirror !== 'official') ? esc(s.updateMirror) : ''}" />
+              <button class="btn small" data-action="save-custom-mirror">保存</button>
+            </div>
+          </div>
         </div>
         <div class="setting-row" style="align-items:flex-start">
           <div style="flex:1;min-width:0">
@@ -1509,9 +1567,18 @@
         return;
       }
 
+      if (action === 'save-custom-mirror') {
+        const v = ($('#customMirrorInput')?.value || '').trim();
+        if (!v) { toast('请填写镜像前缀地址，例如 https://gh-proxy.com/', 'error'); return; }
+        await api('/api/settings', 'POST', { updateMirror: v });
+        toast('自定义镜像已保存（失效时会自动回退官方与其他镜像）', 'success');
+        await refresh(true);
+        return;
+      }
       if (action === 'apply-update') {
         const u = S.data.updateInfo || {};
         if (!u.updateAvailable) { toast('当前没有检测到新版本，请先点「检查更新」', 'info'); return; }
+        if (u.hasPackageAsset && u.assetDigestTrusted === false) { toast('暂时无法获得可信的 SHA-256 摘要，已拒绝一键更新；请稍后重新检查或前往 Releases 手动下载', 'error', 7000); return; }
         startApplyUpdateFlow(u);
         return;
       }
@@ -1581,6 +1648,18 @@
       }
       if (el.dataset.change === 'autoScanMinutes') {
         await api('/api/settings', 'POST', { autoScanMinutes: Number(el.value) });
+        await refresh(true);
+      } else if (el.dataset.change === 'updateMirror') {
+        if (el.value === 'custom') {
+          const row = document.getElementById('customMirrorRow');
+          if (row) row.style.display = 'flex';
+          document.getElementById('customMirrorInput')?.focus();
+          return;
+        }
+        const row = document.getElementById('customMirrorRow');
+        if (row) row.style.display = 'none';
+        await api('/api/settings', 'POST', { updateMirror: el.value });
+        toast('下载源偏好已保存', 'success');
         await refresh(true);
       } else if (el.hasAttribute('data-pick-check')) {
         S.pickSel[el.dataset.pickCheck] = el.checked;

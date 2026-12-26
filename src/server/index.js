@@ -364,6 +364,9 @@ async function main() {
         await core.updater.check({ force });
         return sendJson(200, { ok: true, updateInfo: core.updater.snapshot() });
       }
+      if (url.pathname === '/api/update/status' && req.method === 'GET') {
+        return sendJson(200, { ok: true, updateInfo: core.updater.snapshot() });
+      }
       if (url.pathname === '/api/update/apply' && req.method === 'POST') {
         const result = await core.updater.apply({
           confirmed: Boolean(body.confirmed),
