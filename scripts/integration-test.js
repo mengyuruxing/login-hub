@@ -246,6 +246,34 @@ async function testHttpApi() {
 
     log('HTTP API 鉴权与状态接口', unauth.status === 401 && auth.status === 200 && html.status === 200 && badToggle.status === 400 && Array.isArray(authJson.sites) && hasVaultFilesEncrypted, { unauth: unauth.status, auth: auth.status, badToggle: badToggle.status });
     void serialized;
+
+    // 版本与在线更新接口暴露（仅元数据，不触发下载）
+    const healthJson = await (await fetch(`http://127.0.0.1:${rt.port}/api/health`)).json();
+    const updUnauth = await fetch(`http://127.0.0.1:${rt.port}/api/update/check?force=0`);
+    const pkgVer = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version;
+    log('版本号与更新状态快照暴露且更新接口受令牌保护', healthJson.version === pkgVer && authJson.version === pkgVer && authJson.updateInfo && authJson.updateInfo.currentVersion === pkgVer && updUnauth.status === 401, { healthVersion: healthJson.version, stateVersion: authJson.version, updUnauth: updUnauth.status });
+
+    // 手动添加仅含 Default\Network\Cookies（无 Partitions 子目录）的 AI 数据目录
+    const manualUd = path.join(TMP, 'manual-default-ai', 'User Data');
+    fs.mkdirSync(path.join(manualUd, 'Default', 'Network'), { recursive: true });
+    fs.writeFileSync(path.join(manualUd, 'Local State'), JSON.stringify({ os_crypt: {} }), 'utf8');
+    const mdb = new DatabaseSync(path.join(manualUd, 'Default', 'Network', 'Cookies'));
+    mdb.exec('CREATE TABLE cookies (creation_utc INTEGER, host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, PRIMARY KEY (host_key, name, path))');
+    mdb.close();
+    const manualRes = await fetch(`http://127.0.0.1:${rt.port}/api/targets/manual`, {
+      method: 'POST',
+      headers: { 'X-Hub-Token': rt.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir: manualUd }),
+    });
+    const manualJson = await manualRes.json();
+    const stAfterManual = await (await fetch(`http://127.0.0.1:${rt.port}/api/state`, { headers: { 'X-Hub-Token': rt.token } })).json();
+    const manualVisible = stAfterManual.targets.some(t => t.rootDir.toLowerCase() === manualUd.toLowerCase() && !t.ignored);
+    const manualBad = await fetch(`http://127.0.0.1:${rt.port}/api/targets/manual`, {
+      method: 'POST',
+      headers: { 'X-Hub-Token': rt.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir: path.join(TMP, 'definitely-missing-dir-xyz') }),
+    });
+    log('手动添加目录兼容 Default 布局（无 Partitions）且错误路径返回可读错误', manualRes.status === 200 && manualJson.ok === true && Boolean(manualJson.id) && manualVisible && manualBad.status === 400, { status: manualRes.status, id: manualJson.id, needPick: Boolean(manualJson.needPick), manualVisible, badStatus: manualBad.status });
     await fetch(`http://127.0.0.1:${rt.port}/api/shutdown`, { method: 'POST', headers: { 'X-Hub-Token': rt.token } }).catch(() => {});
   } finally {
     setTimeout(() => { try { child.kill(); } catch {} }, 1000);

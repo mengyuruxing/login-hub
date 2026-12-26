@@ -4,7 +4,7 @@ const { runPowerShell } = require('./ps');
 const { isProtectedCommandLine } = require('./procGuard');
 
 let cache = { at: 0, list: [] };
-const GENERIC_EXE_NAMES = new Set(['electron.exe', 'chrome.exe', 'msedge.exe', 'node.exe', 'firefox.exe', 'webview2.exe']);
+const GENERIC_EXE_NAMES = new Set(['electron.exe', 'chrome.exe', 'msedge.exe', 'node.exe', 'firefox.exe', 'webview2.exe', 'msedgewebview2.exe']);
 
 async function listProcesses(force = false) {
   if (!force && Date.now() - cache.at < 2000) return cache.list;
@@ -13,12 +13,20 @@ $items = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessI
 $result = @($items)
 if ($result.Count -eq 0) { '[]' } else { ConvertTo-Json $result -Compress -Depth 3 }
 `;
-  const out = await runPowerShell(script, { timeoutMs: 25000 });
-  let list = [];
-  try { list = JSON.parse(out || '[]'); } catch { list = []; }
-  if (!Array.isArray(list)) list = [list];
-  cache = { at: Date.now(), list };
-  return list;
+  try {
+    const out = await runPowerShell(script, { timeoutMs: 25000 });
+    let list = JSON.parse(out || '[]');
+    if (!Array.isArray(list)) list = [list];
+    cache = { at: Date.now(), list };
+    return list;
+  } catch (err) {
+    // 查询失败（超时/权限/WMI 抖动）时绝不用空数组冒充“全部关闭”：有旧快照就沿用，否则抛错让上层保留上次状态
+    if (cache.list && cache.list.length) {
+      cache.at = Date.now();
+      return cache.list;
+    }
+    throw err;
+  }
 }
 
 function norm(p) {
@@ -43,6 +51,18 @@ function selectTargetProcesses(all, target) {
   const matched = [];
   const matchedIds = new Set();
   const parentIds = new Set();
+
+  // 独立浏览器引擎（如 OpenCode 新 CEF 引擎，由宿主通过 IPC 拉起）：只看命令行里带该配置目录的进程，
+  // 绝不能因 exe/appDir 匹配到常驻的桌面主程序（否则内置浏览器关了还一直显示“运行中”）。
+  if (target.processMatchMode === 'userDataOnly') {
+    if (!userDataDir || userDataDir.length < 8) return matched;
+    for (const p of all || []) {
+      if (!p || !p.ProcessId || p.ProcessId === process.pid) continue;
+      if (isCaptureProc(p) || isProtectedCommandLine(p.CommandLine)) continue;
+      if (norm(p.CommandLine).includes(userDataDir)) matched.push(p);
+    }
+    return matched;
+  }
 
   for (const p of all || []) {
     if (!p || !p.ProcessId || p.ProcessId === process.pid) continue;

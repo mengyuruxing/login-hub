@@ -10,7 +10,11 @@ const { setupOneClick } = require('./lib/browserSetup');
 const { ensureUiWindowOpen } = require('./lib/uiWindow');
 const { buildExtensionPrompt, buildConnectPrompt } = require('./lib/aiPrompt');
 const { isAutoPairOriginAllowed, isBridgeOriginAllowed } = require('./lib/autoPairPolicy');
+const { resolveManualTargetEntries, loadShortcutApps } = require('./lib/discovery');
 const cryptoMod = require('node:crypto');
+const PKG_VERSION = (() => {
+  try { return String(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')).version || '1.0.0'); } catch { return '1.0.0'; }
+})();
 
 const uiDir = path.join(__dirname, '..', 'ui');
 const STATIC_FILES = {
@@ -60,7 +64,7 @@ async function main() {
     };
 
     try {
-      if (url.pathname === '/api/health') return sendJson(200, { ok: true, service: 'login-hub', name: '登录态网关' });
+      if (url.pathname === '/api/health') return sendJson(200, { ok: true, service: 'login-hub', name: '登录态网关', version: PKG_VERSION });
 
       // Auto-pair handshake: browser-enforced Origin header must match our fixed manifest-key extension ID
       if (url.pathname === '/api/ext/auto-pair') {
@@ -113,7 +117,7 @@ async function main() {
 
         if (url.pathname === '/api/ext/ping' && req.method === 'GET') {
           core.extLastPingAt = Date.now();
-          return sendJson(200, { ok: true, name: '登录态网关', version: '1.0.0' });
+          return sendJson(200, { ok: true, name: '登录态网关', version: PKG_VERSION });
         }
         if (url.pathname === '/api/ext/push' && req.method === 'POST') {
           const body = await readBody(req, 10 * 1024 * 1024);
@@ -254,33 +258,103 @@ async function main() {
         if (!t) throw new Error('目标不存在');
         core.state.data.targets[m.id].ignored = Boolean(body.ignored);
         core.state.data.targets[m.id].ignoredExplicit = true;
+        const ct = core.state.data.customTargets.find(x => x.id === m.id);
+        if (ct) {
+          ct.ignored = Boolean(body.ignored);
+          ct.ignoredExplicit = true;
+        }
         await core.state.saveConfig(); core.state.bump();
         await core.refreshRuntimes(true);
         return sendJson(200, { ok: true });
       }
       if (url.pathname === '/api/targets/manual' && req.method === 'POST') {
-        const fsMod = require('node:fs');
-        const pathMod = require('node:path');
-        const rootDir = String(body.rootDir || '').trim();
-        const lsPath = pathMod.join(rootDir, 'Local State');
-        if (!rootDir || !fsMod.existsSync(lsPath)) throw new Error('该目录下没有 Local State 文件，请选择 AI 的数据目录（如 ...\\AppData\\Roaming\\xxx）');
-        const partRoot = pathMod.join(rootDir, 'Partitions');
-        const parts = fsMod.existsSync(partRoot) ? fsMod.readdirSync(partRoot, { withFileTypes: true }).filter(d => d.isDirectory() && fsMod.existsSync(pathMod.join(partRoot, d.name, 'Network', 'Cookies'))).map(d => d.name) : [];
-        if (!parts.length) throw new Error('该目录 Partitions 下未找到浏览器 Cookie 数据库');
-        const partName = body.partition && parts.includes(body.partition) ? body.partition : (parts.find(p => /browser/i.test(p)) || parts[0]);
-        const cookieDb = pathMod.join(partRoot, partName, 'Network', 'Cookies');
-        const id = 't_custom_' + require('node:crypto').createHash('sha1').update(cookieDb.toLowerCase()).digest('hex').slice(0, 10);
-        const ct = {
-          id, name: body.name || `自定义（${partName}）`, folderName: 'custom', rootDir, appDir: rootDir, userDataDir: rootDir,
-          localStatePath: lsPath, cookieDb, partition: partName, exePath: body.exePath || '', launchArgs: [],
+        const normP = p => String(p || '').toLowerCase().replace(/\//g, '\\');
+        const shortcuts = await loadShortcutApps(false).catch(() => []);
+        const { found } = resolveManualTargetEntries(body.rootDir, { shortcuts });
+        if (!found.length) throw new Error('该目录下未找到任何 Cookies 数据库');
+
+        const addOne = (c) => {
+          // 若该物理 Cookie 库已被自动扫描收录（可能在忽略列表里），直接恢复显示而不产生重复行
+          const existingAuto = Object.values(core.state.data.targets).find(t => normP(t.cookieDb) === normP(c.cookieDb));
+          const id = existingAuto ? existingAuto.id : ('t_custom_' + crypto.createHash('sha1').update(c.cookieDb.toLowerCase()).digest('hex').slice(0, 10));
+          let name = (body.name && String(body.name).trim()) || (existingAuto && existingAuto.name) || c.name;
+          if (!body.name && Object.values(core.state.data.targets).some(t => t.id !== id && !t.ignored && t.name === name)) {
+            name = `${name}（自定义）`;
+          }
+          const prev = core.state.data.targets[id] || {};
+          const ct = {
+            id, name,
+            folderName: c.folderName || c.folder || 'custom',
+            rootDir: c.rootDir, appDir: c.appDir || c.rootDir, userDataDir: c.userDataDir || c.rootDir,
+            localStatePath: c.localStatePath, cookieDb: c.cookieDb,
+            partition: c.partition || '', isRootSession: Boolean(c.isRootSession), profileDir: c.profileDir || '',
+            exePath: (body.exePath && String(body.exePath).trim()) || prev.exePath || c.exePath || '',
+            launchArgs: prev.launchArgs || [],
+            offlinePreferred: Boolean(c.offlinePreferred || existingAuto?.offlinePreferred),
+            processMatchMode: c.processMatchMode || existingAuto?.processMatchMode || undefined,
+            ignored: false, ignoredExplicit: true, defaultIgnored: false,
+            custom: existingAuto ? Boolean(existingAuto.custom) : true,
+          };
+          if (body.name && String(body.name).trim()) ct.customName = true;
+          if (!ct.custom) {
+            // 自动发现的目标直接恢复显示并保留原元数据
+            core.state.data.targets[id] = { ...existingAuto, ignored: false, ignoredExplicit: true, ...(body.name ? { name, customName: true } : {}), ...(body.exePath ? { exePath: String(body.exePath).trim() } : {}) };
+          } else {
+            const idx = core.state.data.customTargets.findIndex(x => x.id === id);
+            if (idx >= 0) core.state.data.customTargets[idx] = { ...core.state.data.customTargets[idx], ...ct };
+            else core.state.data.customTargets.push(ct);
+            core.state.data.targets[id] = { ...prev, ...ct, debugPort: ct.offlinePreferred ? null : (prev.debugPort || null) };
+          }
+          return { id, name: core.state.data.targets[id].name, cookieDb: c.cookieDb, alreadyExists: Boolean(existingAuto) };
         };
-        const idx = core.state.data.customTargets.findIndex(x => x.id === id);
-        if (idx >= 0) core.state.data.customTargets[idx] = { ...core.state.data.customTargets[idx], ...ct };
-        else core.state.data.customTargets.push(ct);
-        core.state.data.targets[id] = { ...ct, debugPort: core.state.data.targets[id]?.debugPort || null, ignored: false };
+
+        if (body.cookieDb || body.partition) {
+          const pick = body.cookieDb
+            ? found.find(c => normP(c.cookieDb) === normP(body.cookieDb))
+            : found.find(c => c.partition === body.partition || c.profileDir === body.partition);
+          if (!pick) throw new Error('未找到指定的分区或 Cookie 数据库');
+          const r = addOne(pick);
+          await core.state.saveConfig(); core.state.bump();
+          await core.refreshRuntimes(true);
+          return sendJson(200, { ok: true, id: r.id, ids: [r.id], count: 1, alreadyExists: r.alreadyExists });
+        }
+
+        if (body.allCandidates) {
+          const candidates = found.filter(c => !c.defaultIgnored);
+          const list = (candidates.length ? candidates : found).map(c => addOne(c));
+          await core.state.saveConfig(); core.state.bump();
+          await core.refreshRuntimes(true);
+          return sendJson(200, { ok: true, ids: list.map(x => x.id), count: list.length, names: list.map(x => x.name) });
+        }
+
+        const nonInternal = found.filter(c => !c.defaultIgnored);
+        const candidates = nonInternal.length ? nonInternal : found;
+        if (candidates.length > 1) {
+          // 多个候选（如同时存在默认会话与内置浏览器分区）时返回列表让前端选择，避免加错库
+          return sendJson(200, {
+            ok: true, needPick: true,
+            candidates: candidates.map(c => ({
+              cookieDb: c.cookieDb, name: c.name, partition: c.partition, profileDir: c.profileDir,
+              isRootSession: c.isRootSession, rootDir: c.rootDir,
+            })),
+          });
+        }
+        const r = addOne(candidates[0]);
         await core.state.saveConfig(); core.state.bump();
         await core.refreshRuntimes(true);
-        return sendJson(200, { ok: true, id });
+        return sendJson(200, { ok: true, id: r.id, ids: [r.id], count: 1, alreadyExists: r.alreadyExists });
+      }
+      if (url.pathname === '/api/update/check' && req.method === 'GET') {
+        const force = url.searchParams.get('force') === '1';
+        await core.updater.check({ force });
+        return sendJson(200, { ok: true, updateInfo: core.updater.snapshot() });
+      }
+      if (url.pathname === '/api/update/apply' && req.method === 'POST') {
+        const result = await core.updater.apply({
+          confirmed: Boolean(body.confirmed),
+          onRestartScheduled: () => shutdown(0),
+        });
+        return sendJson(200, result);
       }
       if ((m = match('/api/sites/:id/rename', 'POST'))) { await core.vault.rename(m.id, body.label); core.state.bump(); return sendJson(200, { ok: true }); }
       if ((m = match('/api/sites/:id/delete', 'POST'))) return sendJson(200, await core.deleteSite(m.id));

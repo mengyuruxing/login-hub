@@ -55,11 +55,38 @@ class Adapter {
       return { mode: 'online', label: '实时控制已连接', running: true, online: true };
     }
     const procs = opts.procs || null;
-    const running = procs
-      ? processCtl.selectTargetProcesses(procs, target).length > 0
-      : await processCtl.isRunning(target);
-    if (!running) return { mode: 'closed', label: '未运行（支持离线直写）', running: false, online: false };
-    return { mode: 'running_uncontrolled', label: '运行中（未接入实时控制）', running: true, online: false };
+    let running = false;
+    if (procs) {
+      running = processCtl.selectTargetProcesses(procs, target).length > 0;
+    } else {
+      running = await processCtl.isRunning(target);
+    }
+    if (!running) {
+      // 兜底：部分独立引擎子进程以更高权限运行（普通权限 CIM 读不到命令行）或短暂抖动，
+      // 但 Cookies 文件处于 Windows 独占锁（EBUSY）——说明它确实正在使用，按“运行中未接入”走待生效，不误报“未运行”。
+      try {
+        const fd = fs.openSync(target.cookieDb, 'r');
+        fs.closeSync(fd);
+      } catch (e) {
+        if (e && e.code === 'EBUSY') {
+          return {
+            mode: 'running_uncontrolled',
+            label: target.offlinePreferred ? '内置浏览器占用中（关闭后自动写入）' : '运行中（未接入实时控制）',
+            running: true, online: false, lockedOnly: true,
+          };
+        }
+      }
+      return {
+        mode: 'closed',
+        label: target.offlinePreferred ? '内置浏览器已关闭（可离线直写）' : '未运行（支持离线直写）',
+        running: false, online: false,
+      };
+    }
+    return {
+      mode: 'running_uncontrolled',
+      label: target.offlinePreferred ? '内置浏览器运行中（关闭后自动写入）' : '运行中（未接入实时控制）',
+      running: true, online: false,
+    };
   }
 
   async findPartitionPage(target, hintDomains = []) {
@@ -280,6 +307,11 @@ class Adapter {
   }
 
   async connectTarget(target, { restartIfNeeded = false } = {}) {
+    if (target.offlinePreferred) {
+      const err = new Error('该内置浏览器是独立内核（由宿主 AI 按需拉起），不能用重启主程序的方式接入实时控制。请直接在开关页打开需要的网站开关——它们会进入「待生效」队列，当你在该 AI 里关闭内置浏览器（或退出该 AI）后会自动写入。若仍未生效，可点「交给 AI 排查」。');
+      err.code = 'OFFLINE_PREFERRED';
+      throw err;
+    }
     const { findFreePort } = require('./cdp');
     if (!target.exePath) throw new Error('未找到主程序 exe，请先手动指定');
     const allTargets = this.state && this.state.data && this.state.data.targets ? Object.values(this.state.data.targets) : [];

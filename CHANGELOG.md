@@ -2,7 +2,30 @@
 
 本项目遵循语义化版本（Semantic Versioning）思路记录公开变更。
 
-## [Unreleased]
+## [1.1.0] - 2026-12-26
+
+### 新增：扫描兼容性大幅扩展（支持更多 AI 内置浏览器布局）
+- **同时扫描 `AppData\Roaming` 与 `AppData\Local`**，并支持匹配 AI 关键字的微软商店/MSIX 包目录（`Packages\*\LocalCache\Roaming|Local`、`LocalState`）、运行中进程命令行携带的自定义 `--user-data-dir` / `--root-cache-path`（排除日常浏览器默认目录与网关自身 `ui-shell`）以及设置中的 `extraScanRoots`。
+- **一个 user-data 根（含 `Local State` 的目录）同时识别四种 Cookie 布局**：
+  1. `Partitions\<分区名>\Network\Cookies`（Electron `partition`）；
+  2. `Default\Network\Cookies` 与 `Profile *\Network\Cookies`（标准 Chromium / CEF / 豆包系桌面壳配置目录）；
+  3. 根目录 `Network\Cookies`（Electron 默认 session，WorkBuddy / ZCode 等默认会话真实存放处）；
+  4. `EBWebView\Default\Network\Cookies`（WebView2 布局，随上述目录递归发现）。
+- **不再因找不到桌面快捷方式（`hasExe=false`）把 AI 藏进「已忽略」**：离线直写本身不依赖 exe；已知 AI 名录（`APP_NAME_MAP`）补充 ZCode（含 `dev.zcode.app`）、WorkBuddy/CodeBuddy、OpenCode 新旧内核、豆包/豆包工作（区分快捷方式与沙盒 Profile，如 `Saman Login Sandbox` 自动忽略）、DeepSeek Harness、OpenAI Codex、ChatGPT、Claude、Cursor、Windsurf、Kimi、Qoder、MiniMax、Trae 等。
+- **通用降噪与一键找回**：非 AI 关键词、未命中 `extraScanRoots` 或运行进程路径的未知目录（游戏启动器、`WindowsOobeAppHost` 等系统 WebView2 缓存、普通软件），以及内部组件分区（`mcp-app`、`telemetry`、`rewards`、`miniapp`、`plugin-sandbox`、`coding-plan` 等）默认进入「AI 与接入 → 已忽略或疑似卸载残留的分区」，不污染首页矩阵，且可一键「恢复显示」。手动添加的自定义目标忽略状态持久保存，刷新后不丢失。
+- **兼容新版 OpenCode 独立 CEF 引擎**：识别 `Local\co.anomaly.opencode\browser-profile-*\Default`（显示为「OpenCode · 独立浏览器」），标记 `offlinePreferred` + `processMatchMode: 'userDataOnly'`——运行检测只看命令行包含该 profile 目录的引擎进程，不把常驻 `opencode-desktop.exe` 误判为浏览器在跑，也不强杀宿主去附加调试端口；开关进入待生效队列后，在该 AI 内关闭内置浏览器即自动离线写入。
+- **手动添加目录支持多布局与候选选择**：不再强制要求 `Partitions` 子目录，支持只含 `Default\Network\Cookies`、根 `Network\Cookies` 或直接选到 `Network`/`Cookies`；目录下有多个候选配置时弹出列表供选择；若该库已被自动扫描收录则直接恢复显示而不产生重复行。
+
+### 新增：在线检查更新 / 一键更新与开箱即用便携包
+- **新增「设置 → 版本与更新」与 `/api/update/check`、`/api/update/apply`**：仅从官方仓库 `mengyuruxing/login-hub` 的 GitHub Releases 检查新版本（带缓存，启动后静默只读查询一次，可在设置关闭 `autoCheckUpdate`），绝不静默下载或自动安装。
+- **一键更新安全保障**：用户勾选确认后才下载 Release 中的 `login-hub-windows-x64-v*.zip`，强校验 GitHub `asset.digest`（SHA-256）；使用纯 Node 解压（支持 STORE/deflate、UTF-8 文件名，防 zip-slip/盘符绝对路径/超大解压炸弹）并核对包内版本号；外部纯 ASCII 更新脚本备份旧代码到 `data/update-backup-*` 后覆盖 `src/scripts/extension/assets/runtime`，**绝不触碰 `data/` 中的保险库、令牌与配置**，最后通过 `scripts/open-ui.ps1` 自动重开带新令牌的界面窗口（解决重启后旧窗口 401 问题）。所有更新路由均需 UI 令牌鉴权且 `apply` 强制要求 `confirmed: true`。
+- **Windows 便携包 `npm run package:app`**：生成根级平铺的 `login-hub-windows-x64-vX.Y.Z.zip`（自带 `runtime\node.exe` 运行时与 `LICENSE` 说明，用户电脑无需预装 Node；`extension/` 保留固定 `manifest.key`，符合默认 `fixed-only` 配对策略），另产出本地固定 ID 扩展 ZIP、`SHA256SUMS.txt` 以及供老用户一次性迁移的官方脚本 `Update-LoginHub.cmd` / `Update-LoginHub.ps1`。同步生成 `login-hub-extension-local-fixed-id-vX.Y.Z.zip`（保留 `key`），避免商店包剥离 `key` 后 ID 变化被默认策略拒绝。
+
+### 修复：运行状态抖动误判与待生效队列丢失（借鉴社区反馈）
+- **运行状态不再「运行中未接入 ↔ 未运行」来回跳**：`refreshRuntimes` 改为严格单飞去重（有在途刷新时所有调用方等待该刷新完成，不再返回半旧缓存）；进程枚举或单目标探测异常时**保留上次已知状态**，绝不把异常写成 `mode:'closed'`；`targetRuntime` 不再因超过 6 秒回退为 `unknown`（超 20 秒仅标记 `stale`）；前端所有 `unknown` 兜底显示为「检测中」而非「未运行」；矩阵搜索同时匹配目录名（如搜 `CodeBuddy` 可找到 `WorkBuddy`）。`listProcesses` 查询失败时优先沿用最近进程快照而非返回假空列表。
+- **待生效队列持久化与重启三路恢复**：`pending` 实时同步进 `state.json` 的 `pending` 字段并随 `saveConfig()` 原子落盘；启动时合并恢复 ① 持久化 `pending`、② `cellStatus` 中 `pending` / `pending_off` 项、③ 开关为开启但 `applied` 缺失的遗留项（自动修复 v1.0.0 老用户「重启后丢几十个待生效项」），过滤已删除网站与被忽略目标。
+- **运行中独占锁定的 Cookie 库统一走待生效而非报错**：`sqliteStore` 打开或写入遇到 `EBUSY` / `SQLITE_BUSY` / `database is locked` / `unable to open database file` 时统一转换为 `DB_LOCKED`；进程命令行不可见但 Cookie 库处于 Windows 独占锁（`EBUSY`）时也判定为占用运行中。`toggle`、`setAgentAll`、`flushExtRefresh` 将 `DB_LOCKED` 按待生效处理（不回滚用户开关）；`tick()` 遇到锁占用或瞬时错误保留队列项并按退避重试，仅在网站/目标已删除或被忽略时才清理。
+- 手动添加、重命名弹窗补充 `try/catch` 错误提示（修复此前报错静默无提示的问题）；移除设置页硬编码的维护者本机路径，改为官方仓库链接；`/api/health` 与 `/api/ext/ping` 版本号改为读取 `package.json`。
 
 ### 安全加固（4 项收紧，保护默认配置与最小权限原则）
 

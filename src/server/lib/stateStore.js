@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS = {
   autoPairPolicyExplicit: false,
   allowedExtensionIds: [],
   extraScanRoots: [],
+  autoCheckUpdate: true,
 };
 
 class StateStore {
@@ -25,6 +26,7 @@ class StateStore {
       switches: {},
       applied: {},
       cellStatus: {},
+      pending: {},
       capturePort: null,
     };
     this.revision = 1;
@@ -51,6 +53,7 @@ class StateStore {
       switches: loaded.switches || {},
       applied: loaded.applied || {},
       cellStatus: loaded.cellStatus || {},
+      pending: loaded.pending || {},
     };
     return this;
   }
@@ -129,6 +132,7 @@ class StateStore {
     if (partial.theme !== undefined && ['system', 'light', 'dark'].includes(partial.theme)) s.theme = partial.theme;
     if (partial.textSize !== undefined) s.textSize = Math.min(120, Math.max(85, Number(partial.textSize) || 100));
     if (partial.reduceMotion !== undefined) s.reduceMotion = Boolean(partial.reduceMotion);
+    if (partial.autoCheckUpdate !== undefined) s.autoCheckUpdate = Boolean(partial.autoCheckUpdate);
     if (partial.autoScanMinutes !== undefined) s.autoScanMinutes = Math.max(0, Number(partial.autoScanMinutes) || 0);
     if (partial.autoApplyWhenClosed !== undefined) s.autoApplyWhenClosed = Boolean(partial.autoApplyWhenClosed);
     if (partial.bridgePort !== undefined) s.bridgePort = Number(partial.bridgePort) || s.bridgePort;

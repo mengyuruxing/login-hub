@@ -14,6 +14,39 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
+const { Updater } = require('./lib/updater');
+
+const PKG_VERSION = (() => {
+  try { return String(require(path.resolve(__dirname, '..', '..', 'package.json')).version || '1.0.0'); } catch { return '1.0.0'; }
+})();
+
+function isPendingErrorCode(code) {
+  return code === 'RUNNING_UNCONTROLLED' || code === 'NO_PARTITION_VIEW' || code === 'DB_LOCKED';
+}
+
+// 与 state.data.pending 实时同步的 Map：所有现有 saveConfig() 落盘时自动带上待生效队列
+class PendingMap extends Map {
+  constructor(onSync) {
+    super();
+    this._onSync = onSync;
+  }
+  set(k, v) {
+    super.set(k, v);
+    this._onSync();
+    return this;
+  }
+  delete(k) {
+    const had = super.delete(k);
+    if (had) this._onSync();
+    return had;
+  }
+  clear() {
+    if (this.size) {
+      super.clear();
+      this._onSync();
+    }
+  }
+}
 
 class LoginHubCore {
   constructor(dataDir) {
@@ -32,10 +65,21 @@ class LoginHubCore {
     this.refreshingExtSites = false;
     this.runtimeCache = new Map();
     this.runtimeCacheAt = 0;
-    this.pending = new Map();
+    this.pending = new PendingMap(() => {
+      if (this.state && this.state.data) {
+        this.state.data.pending = Object.fromEntries(this.pending);
+      }
+    });
+    this.pendingRetryAt = new Map();
     this.scanning = false;
     this.ticking = false;
     this.runtimeRefreshing = null;
+    this.updater = new Updater({
+      currentVersion: PKG_VERSION,
+      installRoot: path.resolve(__dirname, '..', '..'),
+      dataDir,
+      getSettings: () => this.state.data.settings,
+    });
   }
 
   async loadOrCreateExtToken() {
@@ -112,7 +156,7 @@ class LoginHubCore {
               this.state.setCellStatus(sid, target.id, { state: 'ok', text: r.mode === 'online' ? '实时已更新' : '已更新', detail: '插件同步已自动更新最新 Cookie' });
               this.pending.delete(pkey);
             } catch (err) {
-              if (err.code === 'RUNNING_UNCONTROLLED' || err.code === 'NO_PARTITION_VIEW') {
+              if (isPendingErrorCode(err.code)) {
                 this.pending.set(pkey, { siteId: sid, targetId: target.id });
                 this.state.setCellStatus(sid, target.id, { state: 'pending', text: '待更新', detail: '新 Cookie 已入保险库，目标关闭后将自动更新' });
               }
@@ -223,6 +267,8 @@ class LoginHubCore {
     for (const key of Object.keys(this.state.data.switches)) {
       if (!this.vault.getInternal(key)) delete this.state.data.switches[key];
     }
+    const restoredPending = this.restorePendingFromState();
+    await this.state.saveConfig();
     await this.refreshRuntimes(true);
     // Clean stale setup backups older than 2 hours from system temp (never touch active ones)
     try {
@@ -237,23 +283,99 @@ class LoginHubCore {
 
     this.timer = setInterval(() => this.tick().catch(() => {}), 5000);
     this.timer.unref?.();
+
+    // 启动后静默检查一次新版本元数据（只读 GitHub API，不自动下载、不自动安装，可在设置关闭）
+    if (process.env.LOGIN_HUB_DISABLE_UPDATE_CHECK !== '1') {
+      const t = setTimeout(() => {
+        if (this.state.data.settings.autoCheckUpdate !== false) this.updater.check().catch(() => {});
+      }, 10000);
+      t.unref?.();
+    }
     return this;
   }
 
-  async refreshRuntimes(force = false) {
-    if (!force && Date.now() - this.runtimeCacheAt < 5000) return this.runtimeCache;
-    if (this.runtimeRefreshing) {
-      if (!force) return this.runtimeCache;
-      await this.runtimeRefreshing.catch(() => {});
+  // 重启恢复待生效队列（借鉴社区反馈修复，并增强兼容老版本）：
+  // 来源 1：state.json 持久化的 pending；
+  // 来源 2：cellStatus 中仍为 pending / pending_off 的单元格；
+  // 来源 3：开关处于开启但 applied 中从未写入成功的条目（覆盖 v1.0.0 重启丢队列的历史数据）。
+  restorePendingFromState() {
+    this.pending.clear();
+    this.pendingRetryAt.clear();
+    const addCandidate = (siteId, targetId, reason) => {
+      if (!siteId || !targetId) return false;
+      const site = this.vault.getInternal(siteId);
+      const target = this.state.getTarget(targetId);
+      if (!site || !target || target.ignored) return false;
+      const pkey = `${siteId}|${targetId}`;
+      const isNew = !this.pending.has(pkey);
+      if (isNew) this.pending.set(pkey, { siteId, targetId });
+      const cs = this.state.getCellStatus(siteId, targetId);
+      if (isNew && (!cs || (cs.state !== 'pending' && cs.state !== 'pending_off'))) {
+        this.state.setCellStatus(siteId, targetId, {
+          state: reason === 'pending_off' ? 'pending_off' : 'pending',
+          text: reason === 'pending_off' ? '待移出' : '待生效',
+          detail: '已从本地配置恢复待生效队列，将在该目标关闭或可用后自动完成',
+        });
+      }
+      return isNew;
+    };
+
+    let count = 0;
+    const persisted = this.state.data.pending || {};
+    for (const [pkey, val] of Object.entries(persisted)) {
+      const [sidFromKey, tidFromKey] = pkey.split('|');
+      const siteId = (val && typeof val === 'object' && val.siteId) || sidFromKey;
+      const targetId = (val && typeof val === 'object' && val.targetId) || tidFromKey;
+      if (addCandidate(siteId, targetId, 'persisted')) count++;
     }
+
+    for (const [key, st] of Object.entries(this.state.data.cellStatus || {})) {
+      if (!st || (st.state !== 'pending' && st.state !== 'pending_off')) continue;
+      const sep = key.indexOf('|');
+      if (sep < 0) continue;
+      const siteId = key.slice(0, sep), targetId = key.slice(sep + 1);
+      if (addCandidate(siteId, targetId, st.state)) count++;
+    }
+
+    for (const [siteId, map] of Object.entries(this.state.data.switches || {})) {
+      for (const [targetId, on] of Object.entries(map || {})) {
+        if (!on) continue;
+        if (this.state.getApplied(siteId, targetId)) continue;
+        if (addCandidate(siteId, targetId, 'switch_not_applied')) count++;
+      }
+    }
+    // 同步一次干净后的 pending 回 state.data.pending（剔除已失效项）
+    this.state.data.pending = Object.fromEntries(this.pending);
+    return count;
+  }
+
+  async refreshRuntimes(force = false) {
+    // 单飞去重：只要有刷新在跑，后续请求（无论是否 force）都等待这次在途刷新完成，绝不返回半旧缓存导致状态来回跳
+    if (this.runtimeRefreshing) return this.runtimeRefreshing;
+    if (!force && Date.now() - this.runtimeCacheAt < 5000) return this.runtimeCache;
+
     const task = (async () => {
-      const procs = await processCtl.listProcesses(true);
+      let procs = null;
+      let procsOk = false;
+      try {
+        procs = await processCtl.listProcesses(true);
+        procsOk = Array.isArray(procs);
+      } catch {
+        procsOk = false;
+      }
       const map = new Map();
       for (const t of this.state.visibleTargets()) {
         try {
-          map.set(t.id, await this.adapter.runtime(t, { procs }));
+          const rt = await this.adapter.runtime(t, procsOk ? { procs } : {});
+          if (rt && rt.mode) {
+            map.set(t.id, { ...rt, checkedAt: Date.now() });
+            continue;
+          }
+          throw new Error('empty runtime result');
         } catch {
-          map.set(t.id, { mode: 'closed', label: '状态未知', running: false, online: false });
+          // 单次探测失败：保留上一次已知状态，绝不把异常写成 mode:'closed'
+          const prev = this.runtimeCache.get(t.id);
+          if (prev) map.set(t.id, prev);
         }
       }
       this.runtimeCache = map;
@@ -269,7 +391,12 @@ class LoginHubCore {
   }
 
   targetRuntime(t) {
-    if (this.runtimeCache.has(t.id) && Date.now() - this.runtimeCacheAt < 6000) return this.runtimeCache.get(t.id);
+    // 只要缓存里有已知状态就继续使用（超时只标 stale 供诊断，不回退成 unknown 触发前端“未运行”闪烁）
+    if (this.runtimeCache.has(t.id)) {
+      const cached = this.runtimeCache.get(t.id);
+      const stale = Date.now() - this.runtimeCacheAt > 20000;
+      return stale ? { ...cached, stale: true } : cached;
+    }
     return { mode: 'unknown', label: '检测中', running: false, online: false };
   }
 
@@ -277,10 +404,11 @@ class LoginHubCore {
     const targets = this.state.visibleTargets().map(t => {
       const rt = this.targetRuntime(t);
       return {
-        id: t.id, name: t.name, partition: t.partition, exePath: t.exePath || '',
+        id: t.id, name: t.name, partition: t.partition, profileDir: t.profileDir || '', folderName: t.folderName || '', exePath: t.exePath || '',
         iconUrl: `/icons/${t.id}.png`,
         iconColor: colorFromString(t.name), iconLetter: (t.name || 'A').replace(/[（(].*/, '').slice(0, 1),
         rootDir: t.rootDir, debugPort: t.debugPort || null, ignored: t.ignored, custom: Boolean(t.custom),
+        offlinePreferred: Boolean(t.offlinePreferred),
         mode: rt.mode, modeLabel: rt.label, running: rt.running, online: rt.online,
         switchesEnabledCount: Object.entries(this.state.data.switches).filter(([sid, m]) => m && m[t.id] && this.vault.getInternal(sid)).length,
       };
@@ -288,6 +416,7 @@ class LoginHubCore {
     const ignoredTargets = this.state.ignoredTargets().map(t => ({ id: t.id, name: t.name, partition: t.partition, rootDir: t.rootDir, exePath: t.exePath || '' }));
     return {
       ok: true,
+      version: PKG_VERSION,
       revision: this.state.revision,
       settings: this.state.data.settings,
       sites: this.vault.listPublic(),
@@ -295,6 +424,8 @@ class LoginHubCore {
       ignoredTargets,
       switches: this.state.data.switches,
       cells: this.state.data.cellStatus,
+      pendingCount: this.pending.size,
+      updateInfo: this.updater ? this.updater.snapshot() : null,
       capture: { running: Boolean(this.capture.port) },
       extension: { recentSyncs: this.recentExtSyncs.slice(0, 5), bridgePort: this.state.data.settings.bridgePort, lastPingAt: this.extLastPingAt || null },
     };
@@ -329,13 +460,20 @@ class LoginHubCore {
         this.pending.delete(pkey);
       }
     } catch (err) {
-      if (err.code === 'RUNNING_UNCONTROLLED' || err.code === 'NO_PARTITION_VIEW') {
+      if (isPendingErrorCode(err.code)) {
         this.state.setSwitch(siteId, targetId, on);
         this.pending.set(pkey, { siteId, targetId });
+        const detail = err.code === 'NO_PARTITION_VIEW'
+          ? err.message
+          : err.code === 'DB_LOCKED'
+            ? (on ? 'Cookie 数据库正被占用，将在该内置浏览器关闭后自动写入。' : 'Cookie 数据库正被占用，将在该内置浏览器关闭后自动移出。')
+            : target.offlinePreferred
+              ? (on ? '独立内置浏览器运行中，关闭该内置浏览器后将自动写入。' : '独立内置浏览器运行中，关闭该内置浏览器后将自动移出。')
+              : (on ? '将在该 AI 关闭时自动写入；也可点“立即重启生效”。' : '将在该 AI 关闭时自动删除凭证；也可点“立即重启移出”。');
         this.state.setCellStatus(siteId, targetId, {
           state: on ? 'pending' : 'pending_off',
           text: on ? '待生效' : '待移出',
-          detail: err.code === 'NO_PARTITION_VIEW' ? err.message : (on ? '将在该 AI 关闭时自动写入；也可点“立即重启生效”。' : '将在该 AI 关闭时自动删除凭证；也可点“立即重启移出”。'),
+          detail,
         });
         await this.state.saveConfig();
         this.state.bump();
@@ -376,10 +514,20 @@ class LoginHubCore {
       let changed = false;
       if (this.state.data.settings.autoApplyWhenClosed !== false) {
         for (const pkey of [...this.pending.keys()]) {
-          const { siteId, targetId } = this.pending.get(pkey);
+          const nextRetryAt = this.pendingRetryAt.get(pkey) || 0;
+          if (Date.now() < nextRetryAt) continue;
+          const item = this.pending.get(pkey);
+          if (!item) continue;
+          const { siteId, targetId } = item;
           const site = this.vault.getInternal(siteId);
           const target = this.state.getTarget(targetId);
-          if (!site || !target) { this.pending.delete(pkey); continue; }
+          // 仅当网站或目标已被删除/忽略时才清理队列；运行中/锁占用/瞬时错误一律保留重试
+          if (!site || !target || target.ignored) {
+            this.pending.delete(pkey);
+            this.pendingRetryAt.delete(pkey);
+            changed = true;
+            continue;
+          }
           const wantOn = this.state.isSwitchOn(siteId, targetId);
           try {
             if (wantOn) {
@@ -393,12 +541,16 @@ class LoginHubCore {
               this.state.setCellStatus(siteId, targetId, { state: 'off', text: '已移出', detail: '' });
             }
             this.pending.delete(pkey);
+            this.pendingRetryAt.delete(pkey);
             changed = true;
           } catch (err) {
-            if (err.code !== 'RUNNING_UNCONTROLLED' && err.code !== 'NO_PARTITION_VIEW') {
-              this.state.setCellStatus(siteId, targetId, { state: 'error', text: '执行失败', detail: err.message });
-              this.pending.delete(pkey);
-              changed = true;
+            this.pendingRetryAt.set(pkey, Date.now() + (isPendingErrorCode(err.code) ? 5000 : 15000));
+            if (!isPendingErrorCode(err.code)) {
+              const prev = this.state.getCellStatus(siteId, targetId);
+              if (!prev || prev.state !== 'error' || prev.detail !== (err.message || '')) {
+                this.state.setCellStatus(siteId, targetId, { state: 'error', text: '稍后重试', detail: err.message });
+                changed = true;
+              }
             }
           }
         }
@@ -426,6 +578,7 @@ class LoginHubCore {
       const after = Object.keys(this.state.data.targets);
       const newIds = after.filter(id => !before.has(id) && !this.state.data.targets[id].ignored);
       await this.ensureIcons();
+      if (newIds.length || !silent) await this.refreshRuntimes(true).catch(() => {});
       if (!silent || newIds.length) this.state.bump();
       return { ok: true, total: after.length, newIds, newCount: newIds.length };
     } finally {
@@ -536,7 +689,7 @@ class LoginHubCore {
       }
       okCount = todo.length;
     } catch (err) {
-      if (err.code === 'RUNNING_UNCONTROLLED' || err.code === 'NO_PARTITION_VIEW') {
+      if (isPendingErrorCode(err.code)) {
         for (const s of todo) {
           const pkey = `${s.id}|${targetId}`;
           this.state.setSwitch(s.id, targetId, on);

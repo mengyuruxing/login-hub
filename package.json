@@ -1,6 +1,6 @@
 {
   "name": "login-hub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local open-source login-state gateway with per-site per-AI switches for AI built-in browsers",
   "main": "src/server/index.js",
   "license": "MIT",
@@ -22,6 +22,7 @@
     "test:extension": "node scripts/extension-e2e.js",
     "icon": "node scripts/make-icon.js",
     "package:ext": "node scripts/package-extension.js",
+    "package:app": "node scripts/package-app.js",
     "deploy": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1"
   },
   "engines": {
