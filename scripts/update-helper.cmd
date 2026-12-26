@@ -9,11 +9,11 @@ if exist "%~dp0Update-LoginHub.ps1" (
 ) else if exist "%~dp0update-helper.ps1" (
   copy /y "%~dp0update-helper.ps1" "%WORK%\Update-LoginHub.ps1" >nul
 ) else (
-  echo Fetching latest update script from GitHub Release...
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $r=Invoke-RestMethod -Uri 'https://api.github.com/repos/mengyuruxing/login-hub/releases/latest' -Headers @{'User-Agent'='login-hub-updater'} -TimeoutSec 30; $a=@($r.assets | Where-Object { $_.name -eq 'Update-LoginHub.ps1' }) | Select-Object -First 1; if (-not $a) { Write-Error 'Update-LoginHub.ps1 not found in latest Release'; exit 1 }; Invoke-WebRequest -Uri $a.browser_download_url -OutFile '%WORK%\Update-LoginHub.ps1' -UseBasicParsing -TimeoutSec 60"
+  echo Fetching latest update script from GitHub or mirrors...
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $urls=@('https://gh-proxy.com/https://github.com/mengyuruxing/login-hub/releases/latest/download/Update-LoginHub.ps1','https://ghproxy.net/https://github.com/mengyuruxing/login-hub/releases/latest/download/Update-LoginHub.ps1','https://github.com/mengyuruxing/login-hub/releases/latest/download/Update-LoginHub.ps1'); foreach($u in $urls){ try { Invoke-WebRequest -Uri $u -OutFile '%WORK%\Update-LoginHub.ps1' -UseBasicParsing -TimeoutSec 45 -Headers @{'User-Agent'='login-hub-updater'}; if ((Get-Item '%WORK%\Update-LoginHub.ps1').Length -gt 1000) { break } } catch {} }; if (-not (Test-Path '%WORK%\Update-LoginHub.ps1') -or (Get-Item '%WORK%\Update-LoginHub.ps1').Length -lt 1000) { exit 1 }"
   if errorlevel 1 (
     echo.
-    echo Failed to download update script. Please check your network connection to GitHub.
+    echo Failed to download update script from GitHub and mirrors. Please check your network connection.
     pause
     exit /b 1
   )

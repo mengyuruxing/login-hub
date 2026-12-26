@@ -13,6 +13,7 @@ const DEFAULT_SETTINGS = {
   allowedExtensionIds: [],
   extraScanRoots: [],
   autoCheckUpdate: true,
+  updateMirror: 'auto',
 };
 
 class StateStore {
@@ -137,6 +138,11 @@ class StateStore {
     if (partial.textSize !== undefined) s.textSize = Math.min(120, Math.max(85, Number(partial.textSize) || 100));
     if (partial.reduceMotion !== undefined) s.reduceMotion = Boolean(partial.reduceMotion);
     if (partial.autoCheckUpdate !== undefined) s.autoCheckUpdate = Boolean(partial.autoCheckUpdate);
+    if (partial.updateMirror !== undefined) {
+      const { normalizeMirrorPref } = require('./updater');
+      const norm = normalizeMirrorPref(String(partial.updateMirror));
+      s.updateMirror = norm.mode === 'custom' ? norm.prefix : norm.mode;
+    }
     if (partial.autoScanMinutes !== undefined) s.autoScanMinutes = Math.max(0, Number(partial.autoScanMinutes) || 0);
     if (partial.autoApplyWhenClosed !== undefined) s.autoApplyWhenClosed = Boolean(partial.autoApplyWhenClosed);
     if (partial.bridgePort !== undefined) s.bridgePort = Number(partial.bridgePort) || s.bridgePort;

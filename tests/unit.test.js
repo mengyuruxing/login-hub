@@ -1065,3 +1065,195 @@ test("generic AI scoring keeps word boundaries tight and handles camel/standalon
   }
 });
 
+test("updater mirror preference, URL allowlist and loopback/HTTPS rules", () => {
+  const { normalizeMirrorPref, buildDownloadCandidates, assertDownloadUrlAllowed, DEFAULT_MIRRORS } = require('../src/server/lib/updater');
+  const official = 'https://github.com/mengyuruxing/login-hub/releases/download/v1.1.4/login-hub-windows-x64-v1.1.4.zip';
+  assert.equal(normalizeMirrorPref('auto').mode, 'auto');
+  assert.equal(normalizeMirrorPref('official').mode, 'official');
+  assert.equal(normalizeMirrorPref('https://my-mirror.example.com').prefix, 'https://my-mirror.example.com/');
+  assert.throws(() => normalizeMirrorPref('http://evil.example.com/'), /HTTPS/);
+  assert.throws(() => normalizeMirrorPref('https://user:{{PASSWORD_rhaqm5gj}}@mirror.example.com/'), /密码|凭据/);
+
+  assert.equal(buildDownloadCandidates(official, 'official').length, 1);
+  assert.equal(buildDownloadCandidates(official, 'auto').length, 1 + DEFAULT_MIRRORS.length);
+  assert.ok(buildDownloadCandidates(official, 'https://my-mirror.example.com/')[0].url.startsWith('https://my-mirror.example.com/'));
+
+  assert.equal(assertDownloadUrlAllowed(official, 'auto'), official);
+  assert.throws(() => assertDownloadUrlAllowed('https://gh-proxy.com/https://evil.com/x.zip', 'auto'), /GitHub/);
+  assert.throws(() => assertDownloadUrlAllowed('https://evil.example.com/https://github.com/a.zip', 'auto'), /域名|受信任/);
+  assert.throws(() => assertDownloadUrlAllowed('http://gh-proxy.com/https://github.com/a.zip', 'auto'), /HTTPS|受信任/);
+});
+
+test("updater SHA256SUMS and expanded_assets HTML parsing keeps each asset digest separate", () => {
+  const { parseSha256Sums, parseExpandedAssetsHtml, extractTagFromLocation } = require('../src/server/lib/updater');
+  const sums = parseSha256Sums(`${'a'.repeat(64)}  login-hub-windows-x64-v1.1.4.zip\r\n${'b'.repeat(64)} *Update-LoginHub.ps1\r\n`);
+  assert.equal(sums.get('login-hub-windows-x64-v1.1.4.zip'), 'a'.repeat(64));
+  assert.equal(sums.get('Update-LoginHub.ps1'), 'b'.repeat(64));
+  assert.equal(extractTagFromLocation('https://github.com/mengyuruxing/login-hub/releases/tag/v1.1.4?x=1'), 'v1.1.4');
+
+  const html = `
+    <div><a href="/mengyuruxing/login-hub/releases/download/v1.1.4/login-hub-windows-x64-v1.1.4.zip"><span>zip</span></a>
+      <span>35.03 MB</span><span value="sha256:${'c'.repeat(64)}">sha256:${'c'.repeat(64)}</span></div>
+    <div><a href="/mengyuruxing/login-hub/releases/download/v1.1.4/login-hub-extension-chromium-v1.1.4.zip"><span>ext</span></a>
+      <span>sha256:${'d'.repeat(64)}</span></div>`;
+  const assets = parseExpandedAssetsHtml(html, 'v1.1.4');
+  assert.equal(assets.length, 2);
+  assert.equal(assets[0].digest, `sha256:${'c'.repeat(64)}`);
+  assert.equal(assets[1].digest, `sha256:${'d'.repeat(64)}`);
+
+  // 最后一个资产后面跟很长一段 HTML 时，摘要仍必须被解析到（不能只向后看固定 6000 字符）
+  const longHtml = `<a href="/mengyuruxing/login-hub/releases/download/v1.1.4/login-hub-windows-x64-v1.1.4.zip">zip</a><span>${'x'.repeat(7000)}</span><span>sha256:${'e'.repeat(64)}</span>`;
+  assert.equal(parseExpandedAssetsHtml(longHtml, 'v1.1.4')[0].digest, `sha256:${'e'.repeat(64)}`);
+});
+
+test("updater trusted SHA-256 requires official agreement or >=2 distinct mirrors, never trusts a single mirror", () => {
+  const { resolveTrustedShaForAsset } = require('../src/server/lib/updater');
+  const assetName = 'login-hub-windows-x64-v1.1.4.zip';
+  const src = (trust, host, sha) => ({ trust, mirrorHost: host, assets: [{ name: assetName, digest: `sha256:${sha}` }] });
+  const shaA = 'a'.repeat(64), shaB = 'b'.repeat(64), shaC = 'c'.repeat(64);
+
+  // Official digest wins even if a mirror disagrees
+  assert.deepEqual(resolveTrustedShaForAsset(assetName, [src('official', 'github.com', shaA), src('mirror', 'm1', shaB)]), { sha: shaA, trust: 'official' });
+  // Two different mirrors agreeing is cross-checked
+  const cross = resolveTrustedShaForAsset(assetName, [src('mirror', 'm1', shaA), src('mirror', 'm2', shaA), src('mirror', 'm3', shaB)]);
+  assert.equal(cross.sha, shaA);
+  // Single mirror alone is NOT trusted
+  assert.equal(resolveTrustedShaForAsset(assetName, [src('mirror', 'm1', shaA), src('mirror', 'm2', shaB)]).sha, '');
+  assert.equal(resolveTrustedShaForAsset(assetName, [src('mirror', 'm1', shaA)]).sha, '');
+  // Two conflicting sha groups each with >=2 mirrors -> conflict (refuse)
+  const conflict = resolveTrustedShaForAsset(assetName, [src('mirror', 'm1', shaC), src('mirror', 'm2', shaC), src('mirror', 'm3', shaA), src('mirror', 'm4', shaA)]);
+  assert.equal(conflict.sha, '');
+});
+
+test("resolveLatestRelease falls back from GitHub API 403 to official HTML page digests", async () => {
+  const { resolveLatestRelease } = require('../src/server/lib/updater');
+  const sha = 'e'.repeat(64);
+  const fetchImpl = async (url, opts = {}) => {
+    if (url.includes('api.github.com')) return new Response('{"message":"API rate limit exceeded"}', { status: 403 });
+    if (url === 'https://github.com/mengyuruxing/login-hub/releases/latest' && opts.redirect === 'manual') {
+      return new Response('', { status: 302, headers: { location: 'https://github.com/mengyuruxing/login-hub/releases/tag/v1.1.4' } });
+    }
+    if (url.includes('/releases/expanded_assets/v1.1.4')) {
+      return new Response(`<a href="/mengyuruxing/login-hub/releases/download/v1.1.4/login-hub-windows-x64-v1.1.4.zip">zip</a><span>sha256:${sha}</span>`, { status: 200 });
+    }
+    // mirrors fail in this scenario
+    return new Response('bad gateway', { status: 502 });
+  };
+  const rel = await resolveLatestRelease({ mirrorPref: 'auto', fetchImpl, timeoutMs: 3000 });
+  assert.equal(rel.tag_name, 'v1.1.4');
+  assert.equal(rel.tagCrossChecked, true);
+  assert.ok(rel.sourceLabel.includes('官方网页'));
+  const asset = rel.assets.find(a => a.name === 'login-hub-windows-x64-v1.1.4.zip');
+  assert.ok(asset);
+  assert.equal(asset.digest, `sha256:${sha}`);
+});
+
+test("resolveLatestRelease fetches SHA256SUMS when official HTML page is missing an asset digest", async () => {
+  const { resolveLatestRelease } = require('../src/server/lib/updater');
+  const sha = 'a1'.repeat(32);
+  const fetchImpl = async (url, opts = {}) => {
+    if (url.includes('api.github.com')) return new Response('{"message":"rate limited"}', { status: 403 });
+    if (url === 'https://github.com/mengyuruxing/login-hub/releases/latest' && opts.redirect === 'manual') {
+      return new Response('', { status: 302, headers: { location: 'https://github.com/mengyuruxing/login-hub/releases/tag/v1.1.4' } });
+    }
+    if (url.includes('/releases/expanded_assets/v1.1.4')) {
+      // 模拟 GitHub 页面结构变动导致该资产没有解析出 sha256
+      return new Response('<a href="/mengyuruxing/login-hub/releases/download/v1.1.4/login-hub-windows-x64-v1.1.4.zip">zip</a><span>35.03 MB</span>', { status: 200 });
+    }
+    if (url === 'https://github.com/mengyuruxing/login-hub/releases/download/v1.1.4/SHA256SUMS.txt') {
+      return new Response(`${sha}  login-hub-windows-x64-v1.1.4.zip\n`, { status: 200 });
+    }
+    return new Response('bad gateway', { status: 502 });
+  };
+  const rel = await resolveLatestRelease({ mirrorPref: 'auto', fetchImpl, timeoutMs: 3000 });
+  const asset = rel.assets.find(a => a.name === 'login-hub-windows-x64-v1.1.4.zip');
+  assert.ok(asset);
+  assert.equal(asset.digest, `sha256:${sha}`);
+  assert.equal(asset.hashTrust, 'official');
+});
+
+test("resolveLatestRelease falls back to mirrors when both official sources fail, and withholds digest if only one mirror responds", async () => {
+  const { resolveLatestRelease } = require('../src/server/lib/updater');
+  const sha = 'f'.repeat(64);
+  const makeFetch = includeSecond => async (url) => {
+    if (url.includes('api.github.com/repos/') && url.includes('gh-proxy.com')) {
+      return new Response(JSON.stringify({ tag_name: 'v1.1.4', assets: [{ name: 'login-hub-windows-x64-v1.1.4.zip', digest: `sha256:${sha}`, size: 1234 }] }), { status: 200 });
+    }
+    if (includeSecond && url.includes('api.github.com/repos/') && url.includes('ghproxy.net')) {
+      return new Response(JSON.stringify({ tag_name: 'v1.1.4', assets: [{ name: 'login-hub-windows-x64-v1.1.4.zip', digest: `sha256:${sha}`, size: 1234 }] }), { status: 200 });
+    }
+    return new Response('unreachable', { status: 502 });
+  };
+  const rel2 = await resolveLatestRelease({ mirrorPref: 'auto', fetchImpl: makeFetch(true), timeoutMs: 3000 });
+  assert.equal(rel2.tagCrossChecked, true);
+  assert.equal(rel2.assets[0].hashTrust, 'mirror-cross-checked');
+  assert.equal(rel2.assets[0].digest, `sha256:${sha}`);
+
+  const rel1 = await resolveLatestRelease({ mirrorPref: 'auto', fetchImpl: makeFetch(false), timeoutMs: 3000 });
+  assert.equal(rel1.tagCrossChecked, false);
+  assert.equal(rel1.assets[0].digest, '', 'single-mirror-only digest must NOT be trusted for installation');
+});
+
+test("downloadVerifiedAsset auto-selects mirror and falls back to next source on corrupt hash or HTTP failure", async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { downloadVerifiedAsset, sha256Buffer } = require('../src/server/lib/updater');
+  const goodBuf = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(2048, 7)]);
+  const expectedSha = sha256Buffer(goodBuf);
+  const asset = { name: 'login-hub-windows-x64-v1.1.4.zip', size: goodBuf.length, browser_download_url: 'https://github.com/mengyuruxing/login-hub/releases/download/v1.1.4/login-hub-windows-x64-v1.1.4.zip' };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lh-mirror-dl-'));
+  try {
+    // Case 1: fastest mirror serves garbage -> discard -> next mirror succeeds
+    const probeImpl = async cand => ({
+      ...cand, ok: true,
+      latencyMs: cand.label === 'gh-proxy.com' ? 5 : cand.label === 'ghproxy.net' ? 10 : 100,
+      probedTotal: goodBuf.length,
+    });
+    const badBig = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(2048, 9)]);
+    const fetchImpl = async (url) => {
+      if (url.includes('gh-proxy.com')) return new Response(badBig, { status: 200 });
+      if (url.includes('ghproxy.net')) return new Response(goodBuf, { status: 200 });
+      throw new Error('official should not even be needed');
+    };
+    const r1 = await downloadVerifiedAsset(asset, path.join(tmp, 'ok1.zip'), { sha256: expectedSha, mirrorPref: 'auto', fetchImpl, probeImpl, probeTimeoutMs: 1000 });
+    assert.equal(r1.verified, true);
+    assert.equal(r1.mirrorUsed, 'ghproxy.net');
+    assert.equal(r1.attempts, 2);
+
+    // Case 2: all mirrors return wrong bytes -> rejects, leaves no installed file
+    const badFetch = async () => new Response(badBig, { status: 200 });
+    await assert.rejects(
+      downloadVerifiedAsset(asset, path.join(tmp, 'bad.zip'), { sha256: expectedSha, mirrorPref: 'auto', fetchImpl: badFetch, probeImpl, probeTimeoutMs: 1000 }),
+      /所有下载源均失败/
+    );
+    assert.equal(fs.existsSync(path.join(tmp, 'bad.zip')), false);
+
+    // Case 3: missing sha256 is refused outright
+    await assert.rejects(downloadVerifiedAsset(asset, path.join(tmp, 'nosha.zip'), { sha256: '' }), err => err.code === 'PACKAGE_DIGEST_MISSING');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Updater snapshot exposes mirror mode and decodes Chinese failure message from update-status.txt", () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { Updater } = require('../src/server/lib/updater');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lh-upd-state-'));
+  try {
+    const msg = '覆盖失败：拒绝访问（权限不足）';
+    const b64 = Buffer.from(msg, 'utf8').toString('base64');
+    fs.writeFileSync(path.join(tmp, 'update-status.txt'), ['state=failed', 'version=1.1.4', `time=${Date.now()}`, `messageB64=${b64}`].join('\r\n'));
+    const u = new Updater({ currentVersion: '1.1.3', installRoot: tmp, dataDir: tmp, getSettings: () => ({ updateMirror: 'auto' }) });
+    const s = u.snapshot();
+    assert.equal(s.checking, false);
+    assert.equal(s.mirrorMode, 'auto');
+    assert.equal(s.lastResult.state, 'failed');
+    assert.equal(s.lastResult.message, msg);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

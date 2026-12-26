@@ -24,8 +24,10 @@ function safeCookieCount(cookieDb) {
 
 // 可选「精修覆盖层」：只用于美化已知软件的分组名/图标提示、特殊内核进程匹配参数或默认浏览器分区。
 // 注意：APP_NAME_MAP 不再是「能不能被发现/能不能上首页」的门槛！未列出的 AI 软件由下方通用规则自动识别。
-// WorkBuddy 只把 agent-browser-preview-webview 作为内置浏览器分区；其余 webview 是账号级组件，避免重复列出
+// 仅用于 ~/.workbuddy/app/session 特殊目录的元数据：该目录下只有 agent-browser-preview-webview 是内置浏览器分区，
+// 其余 webview 是账号级组件；正常 Roaming\WorkBuddy 不使用此限制，避免误删正常安装的分区。
 const WORKBUDDY_PARTITION_ALLOW = new RegExp('^' + ['agent', 'browser', 'preview', 'webview'].join('-') + '$', 'i');
+const WORKBUDDY_HOME_META = { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW };
 const APP_NAME_MAP = {
   'com.qodercn.app.stable': { name: 'Qoder CN', group: 'qoder-cn', groupName: 'Qoder CN', keywords: ['qoder'], exeHints: ['C:\\Qoder CN\\Qoder CN.exe', 'D:\\Qoder CN\\Qoder CN.exe', 'E:\\Qoder CN\\Qoder CN.exe'] },
   'qoder': { name: 'Qoder', group: 'qoder', groupName: 'Qoder', keywords: ['qoder'] },
@@ -39,10 +41,10 @@ const APP_NAME_MAP = {
   'minimax code': { name: 'MiniMax Code', group: 'minimax', groupName: 'MiniMax Code', keywords: ['minimax'], friendlyAliases: ['MiniMax'] },
   'codebuddy cn': { name: 'CodeBuddy CN', group: 'codebuddy-cn', groupName: 'CodeBuddy CN', preferredPart: 'genie-webview', keywords: ['codebuddy'], exeNameHints: ['codebuddy cn.exe', 'codebuddy.exe'], friendlyAliases: ['CodeBuddy CN'] },
   'codebuddy': { name: 'CodeBuddy', group: 'codebuddy', groupName: 'CodeBuddy', preferredPart: 'genie-webview', keywords: ['codebuddy'], exeNameHints: ['codebuddy.exe'], friendlyAliases: ['CodeBuddy'] },
-  'workbuddy': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW },
-  'workbuddy cn': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy CN', 'WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW },
-  'workbuddy code': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy Code', 'WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW },
-  'workbuddy-code': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy Code', 'WorkBuddy'], partitionAllow: WORKBUDDY_PARTITION_ALLOW },
+  'workbuddy': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy'] },
+  'workbuddy cn': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy CN', 'WorkBuddy'] },
+  'workbuddy code': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy Code', 'WorkBuddy'] },
+  'workbuddy-code': { name: 'WorkBuddy', group: 'workbuddy', groupName: 'WorkBuddy', keywords: ['workbuddy'], friendlyAliases: ['WorkBuddy Code', 'WorkBuddy'] },
   'trae cn': { name: 'Trae CN', group: 'trae-cn', groupName: 'Trae CN', keywords: ['trae'], friendlyAliases: ['Trae CN'] },
   'trae': { name: 'Trae', group: 'trae', groupName: 'Trae', keywords: ['trae'] },
   'ai.opencode.desktop': { name: 'OpenCode', group: 'opencode', groupName: 'OpenCode', keywords: ['opencode'] },
@@ -340,13 +342,17 @@ const GENERIC_CONTAINER_DIR_RE = /^(app|apps|data|userdata|user data|session|ebw
 
 function deriveEffectiveAppDir(lsDir, appDir) {
   if (!GENERIC_CONTAINER_DIR_RE.test(path.basename(lsDir))) return appDir;
+  const baseNorm = normKey(appDir);
   let cur = lsDir;
-  for (let i = 0; i < 4 && GENERIC_CONTAINER_DIR_RE.test(path.basename(cur)); i++) {
+  for (let i = 0; i < 4 && normKey(cur) !== baseNorm && GENERIC_CONTAINER_DIR_RE.test(path.basename(cur)); i++) {
     const parent = path.dirname(cur);
     if (!parent || parent === cur) break;
+    const pNorm = normKey(parent);
+    // 绝不向上越过传入的扫描根目录 appDir（防止名叫 data/session 的目录回溯到 Roaming 根）
+    if (pNorm !== baseNorm && !pNorm.startsWith(baseNorm + '\\')) break;
     cur = parent;
   }
-  return path.dirname(cur) === cur ? appDir : cur;
+  return cur;
 }
 
 const HOME_SKIP_DIRS = new Set([
@@ -760,7 +766,7 @@ function findBestExeInfoForFolder(exeInfos, { folder, effectiveFolder, brandSlug
       if (fk.length < 2) continue;
       for (const k of keys) {
         if (fk === k) s = Math.max(s, 95);
-        else if (fk.length >= 4 && k.length >= 4 && (fk.startsWith(k) || k.startsWith(fk))) s = Math.max(s, 58);
+        else if (fk.length >= 6 && k.length >= 6 && (fk.startsWith(k) || k.startsWith(fk))) s = Math.max(s, 58);
       }
     }
     // 反向域名任意非通用分段命中产品名/包名/exe 主名（如 com.quillforge.nebula 的中间段 quillforge 对应 QuillForge.exe）
@@ -1384,11 +1390,14 @@ async function scanTargets(state, opts = {}) {
     return '';
   };
 
+  const homeWbNorm = homeDir ? normKey(path.join(homeDir, '.workbuddy')) : '';
   for (const appDir of appDirs) {
     const folder = path.basename(appDir);
     const folderKey = folder.toLowerCase().replace(/^\.+/, '');
     if (folder.toLowerCase().includes('login-hub')) continue;
-    const meta = APP_NAME_MAP[folder.toLowerCase()] || APP_NAME_MAP[folderKey] || {};
+    const meta = (homeWbNorm && (normKey(appDir) === homeWbNorm || normKey(appDir).startsWith(homeWbNorm + '\\')))
+      ? WORKBUDDY_HOME_META
+      : (APP_NAME_MAP[folder.toLowerCase()] || APP_NAME_MAP[folderKey] || {});
     const loose = looseScanRoots.has(normKey(appDir));
 
     for (const lsInfo of findLocalStateDirs(appDir, loose ? 3 : 2, { allowLoose: loose })) {
@@ -1415,7 +1424,10 @@ async function scanTargets(state, opts = {}) {
         }
       }
 
-      const effMeta = APP_NAME_MAP[effectiveFolder.toLowerCase()] || APP_NAME_MAP[effectiveFolder.toLowerCase().replace(/^\.+/, '')] || meta;
+      const lsUnderWbHome = Boolean(homeWbNorm) && (normKey(lsInfo.dir) === homeWbNorm || normKey(lsInfo.dir).startsWith(homeWbNorm + '\\'));
+      const effMeta = lsUnderWbHome
+        ? WORKBUDDY_HOME_META
+        : (APP_NAME_MAP[effectiveFolder.toLowerCase()] || APP_NAME_MAP[effectiveFolder.toLowerCase().replace(/^\.+/, '')] || meta);
       const groupMeta = effMeta.group ? effMeta : (meta.group ? meta : effMeta);
       const pkgHintName = packageMetaByDir.get(normKey(appDir)) || packageMetaByDir.get(normKey(lsInfo.dir)) || (lsBase === 'localstate' ? displayFolderName : '');
 
@@ -1501,7 +1513,7 @@ async function scanTargets(state, opts = {}) {
 
       for (const entry of collectCookieDbEntries(lsInfo.dir)) {
         const { partName, cookieDb, isRootSession } = entry;
-        if (partAllow && !isRootSession && !entry.profileDir && partName && !partAllow.test(partName)) continue;
+        if (partAllow && (isRootSession || entry.profileDir || !partName || !partAllow.test(partName))) continue;
         const id = 't_' + shortHash(cookieDb.toLowerCase());
         const physKey = canonicalPath(cookieDb);
 
