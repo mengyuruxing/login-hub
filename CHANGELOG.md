@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本（Semantic Versioning）思路记录公开变更。
 
+## [Unreleased]
+
+### 修复
+
+- **WorkBuddy / OpenCode 内置浏览器未被识别（PR #2）**：支持扫描 WorkBuddy 非 Roaming 数据目录（仅识别 `agent-browser-preview-webview` 内置浏览器分区，避免把账号级 webview 分区重复列出）与 OpenCode 的独立 CEF 引擎配置（`browser-profile-*` 下 `Default\Network\Cookies`）；OpenCode 运行时改为跟踪 `opencode-browser-engine.exe` 并标记为仅离线直写，主程序常驻不再阻塞空闲后的自动写入；ZCode 的 `zcode-embedded-browser` 分区在产生 Cookies 后按原识别逻辑自动出现。
+
 ## [1.1.7] - 2026-12-26
 
 ### 修复：v1.1.6 真实公网 E2E 发现的 `update-status.txt` 格式 bug

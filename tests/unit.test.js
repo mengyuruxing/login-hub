@@ -387,6 +387,28 @@ test("process selection recovers elevated/blank-metadata main process by childre
   assert.deepEqual(onlyMain.map(p => p.ProcessId), [500]);
 });
 
+test("runtime process probe for CEF-based built-in browser ignores always-on main app", async () => {
+  const { selectRuntimeProcesses } = require('../src/server/lib/processCtl');
+  const { Adapter } = require('../src/server/lib/adapter');
+  const target = {
+    exePath: 'C:\\Users\\u\\AppData\\Local\\Programs\\ai.opencode.desktop\\opencode-desktop.exe',
+    rootDir: 'C:\\Users\\u\\AppData\\Local\\co.anomaly.opencode\\browser-profile-x',
+    offlineOnly: true,
+    runtimeProcessNames: ['opencode-browser-engine.exe'],
+  };
+  const desktop = { ProcessId: 100, Name: 'opencode-desktop.exe', ExecutablePath: target.exePath, CommandLine: '"opencode-desktop.exe"' };
+  const engine = { ProcessId: 101, Name: 'opencode-browser-engine.exe', ExecutablePath: 'C:\\x\\opencode-browser-engine.exe', CommandLine: '"opencode-browser-engine.exe" --user-data-dir=...' };
+  assert.equal(selectRuntimeProcesses([desktop], target).length, 0);
+  assert.deepEqual(selectRuntimeProcesses([desktop, engine], target).map(p => p.ProcessId), [101]);
+  const adapter = new Adapter({ dpapi: null, state: null });
+  const closed = await adapter.runtime(target, { procs: [desktop] });
+  assert.equal(closed.mode, 'closed');
+  const running = await adapter.runtime(target, { procs: [desktop, engine] });
+  assert.equal(running.mode, 'running_uncontrolled');
+  assert.equal(running.online, false);
+  await assert.rejects(() => adapter.connectTarget(target), err => err.code === 'OFFLINE_ONLY');
+});
+
 test("same brand aliases merge into one site group (bilibili.cn / steam / x-twitter)", () => {
   const { siteInfoForHost, groupCookies } = require('../src/server/lib/siteCatalog');
   assert.equal(siteInfoForHost('bilibili.cn').groupKey, siteInfoForHost('bilibili.com').groupKey);

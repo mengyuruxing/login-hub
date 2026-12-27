@@ -5,6 +5,8 @@ const { runPowerShell } = require('./ps');
 const { shortHash } = require('./paths');
 const { DatabaseSync } = require('node:sqlite');
 
+const OPENCODE_EXE = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'ai.opencode.desktop', 'opencode-desktop.exe');
+
 // 只读快速统计 Cookie 数（被进程独占锁定时返回 null，绝不抛错或修改数据库）
 function safeCookieCount(cookieDb) {
   let db = null;
@@ -51,9 +53,10 @@ const APP_NAME_MAP = {
   'co.anomaly.opencode': {
     name: 'OpenCode', group: 'opencode', groupName: 'OpenCode', keywords: ['opencode'],
     // 独立 CEF 引擎（opencode-browser-engine.exe）由宿主通过 IPC socket 拉起，不适合外部带端口强启
-    offlinePreferred: true, processMatchMode: 'userDataOnly', tagHint: '独立浏览器',
+    exeHints: [OPENCODE_EXE], offlinePreferred: true, processMatchMode: 'userDataOnly', tagHint: '独立浏览器',
+    runtimeProcessNames: ['opencode-browser-engine.exe'], offlineOnly: true,
   },
-  'opencode': { name: 'OpenCode', group: 'opencode', groupName: 'OpenCode', keywords: ['opencode'] },
+  'opencode': { name: 'OpenCode', group: 'opencode', groupName: 'OpenCode', keywords: ['opencode'], exeHints: [OPENCODE_EXE] },
   'qoderwork cn': { name: 'QoderWork', group: 'qoderwork', groupName: 'QoderWork', keywords: ['qoderwork', 'qoder'], friendlyAliases: ['QoderWork'] },
   'qoderwork': { name: 'QoderWork', group: 'qoderwork', groupName: 'QoderWork', keywords: ['qoderwork', 'qoder'], friendlyAliases: ['QoderWork'] },
   '@deepseek-ai': { name: 'DeepSeek Harness', group: 'deepseek-harness', groupName: 'DeepSeek Harness', keywords: ['deepseek'], friendlyAliases: ['DeepSeek'] },
@@ -1564,6 +1567,8 @@ async function scanTargets(state, opts = {}) {
           hasExe,
           offlinePreferred: Boolean(effMeta.offlinePreferred),
           processMatchMode: effMeta.processMatchMode || undefined,
+          runtimeProcessNames: effMeta.runtimeProcessNames || undefined,
+          offlineOnly: Boolean(effMeta.offlineOnly),
           defaultIgnored,
           forcedVisible: forcedByRoot,
           custom: false,
@@ -1735,6 +1740,8 @@ function resolveManualTargetEntries(inputDir, { appData = process.env.APPDATA, l
         profileDir: entry.profileDir || '',
         offlinePreferred: Boolean(effMeta.offlinePreferred),
         processMatchMode: effMeta.processMatchMode || undefined,
+        runtimeProcessNames: effMeta.runtimeProcessNames || undefined,
+        offlineOnly: Boolean(effMeta.offlineOnly),
         defaultIgnored: defaultIgnoredEntry(entry, folder, { isAiFolder: true }),
         exePath,
         isDefaultPreferred: (!entry.profileDir && /^(default|webv)/i.test(entry.partName)) || /browser/i.test(entry.partName) || entry.profileDir === 'Default',
