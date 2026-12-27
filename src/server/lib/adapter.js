@@ -51,12 +51,17 @@ class Adapter {
 
   async runtime(target, opts = {}) {
     // 调试端口能响应即视为在线，避免进程快照缓存滞后把在线目标误判为未运行
-    if (target.debugPort && await isPortCdp(target.debugPort)) {
+    if (!target.offlineOnly && target.debugPort && await isPortCdp(target.debugPort)) {
       return { mode: 'online', label: '实时控制已连接', running: true, online: true };
     }
     const procs = opts.procs || null;
     let running = false;
-    if (procs) {
+    if (target.runtimeProcessNames && target.runtimeProcessNames.length) {
+      // 独立引擎进程（如 OpenCode 的 opencode-browser-engine.exe）：只跟踪引擎进程，常驻主程序不算运行中
+      running = procs
+        ? processCtl.selectRuntimeProcesses(procs, target).length > 0
+        : await processCtl.isRuntimeRunning(target);
+    } else if (procs) {
       running = processCtl.selectTargetProcesses(procs, target).length > 0;
     } else {
       running = await processCtl.isRunning(target);
@@ -71,20 +76,20 @@ class Adapter {
         if (e && e.code === 'EBUSY') {
           return {
             mode: 'running_uncontrolled',
-            label: target.offlinePreferred ? '内置浏览器占用中（关闭后自动写入）' : '运行中（未接入实时控制）',
+            label: target.offlineOnly ? '内置浏览器占用中（关闭后自动写入）' : (target.offlinePreferred ? '内置浏览器占用中（关闭后自动写入）' : '运行中（未接入实时控制）'),
             running: true, online: false, lockedOnly: true,
           };
         }
       }
       return {
         mode: 'closed',
-        label: target.offlinePreferred ? '内置浏览器已关闭（可离线直写）' : '未运行（支持离线直写）',
+        label: target.offlineOnly ? '未运行（支持离线直写）' : (target.offlinePreferred ? '内置浏览器已关闭（可离线直写）' : '未运行（支持离线直写）'),
         running: false, online: false,
       };
     }
     return {
       mode: 'running_uncontrolled',
-      label: target.offlinePreferred ? '内置浏览器运行中（关闭后自动写入）' : '运行中（未接入实时控制）',
+      label: target.offlineOnly ? '内置浏览器运行中（空闲退出后自动写入）' : (target.offlinePreferred ? '内置浏览器运行中（关闭后自动写入）' : '运行中（未接入实时控制）'),
       running: true, online: false,
     };
   }
@@ -307,6 +312,11 @@ class Adapter {
   }
 
   async connectTarget(target, { restartIfNeeded = false } = {}) {
+    if (target.offlineOnly) {
+      const err = new Error('该内置浏览器由独立浏览器引擎承载，暂不支持接入实时控制；关闭内置浏览器或等待其空闲退出后会自动离线写入。');
+      err.code = 'OFFLINE_ONLY';
+      throw err;
+    }
     if (target.offlinePreferred) {
       const err = new Error('该内置浏览器是独立内核（由宿主 AI 按需拉起），不能用重启主程序的方式接入实时控制。请直接在开关页打开需要的网站开关——它们会进入「待生效」队列，当你在该 AI 里关闭内置浏览器（或退出该 AI）后会自动写入。若仍未生效，可点「交给 AI 排查」。');
       err.code = 'OFFLINE_PREFERRED';

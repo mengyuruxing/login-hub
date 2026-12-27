@@ -158,7 +158,7 @@ class LoginHubCore {
             } catch (err) {
               if (isPendingErrorCode(err.code)) {
                 this.pending.set(pkey, { siteId: sid, targetId: target.id });
-                this.state.setCellStatus(sid, target.id, { state: 'pending', text: '待更新', detail: '新 Cookie 已入保险库，目标关闭后将自动更新' });
+                this.state.setCellStatus(sid, target.id, { state: 'pending', text: '待更新', detail: target.offlineOnly ? '新 Cookie 已入保险库，内置浏览器空闲退出或关闭后自动更新' : '新 Cookie 已入保险库，目标关闭后将自动更新' });
               }
             }
           }
@@ -440,6 +440,7 @@ class LoginHubCore {
         mode: (rtMap.get(v.id) || {}).mode || 'unknown',
         online: Boolean((rtMap.get(v.id) || {}).online),
         offlinePreferred: Boolean(v.offlinePreferred),
+        offlineOnly: Boolean(v.offlineOnly),
         cookieCount: v.cookieCount,
         switchesEnabledCount: swCountOf(v),
         rootDir: v.rootDir,
@@ -460,6 +461,7 @@ class LoginHubCore {
         iconColor: colorFromString(groupName), iconLetter: (groupName || 'A').replace(/[（(].*/, '').slice(0, 1),
         rootDir: chosen.rootDir, debugPort: chosen.debugPort || null, ignored: chosen.ignored, custom: Boolean(chosen.custom),
         offlinePreferred: Boolean(chosen.offlinePreferred),
+        offlineOnly: Boolean(chosen.offlineOnly),
         mode: rt.mode, modeLabel: rt.label, running: rt.running, online: rt.online,
         switchesEnabledCount: swCountOf(chosen),
       });
@@ -519,6 +521,8 @@ class LoginHubCore {
           ? err.message
           : err.code === 'DB_LOCKED'
             ? (on ? 'Cookie 数据库正被占用，将在该内置浏览器关闭后自动写入。' : 'Cookie 数据库正被占用，将在该内置浏览器关闭后自动移出。')
+            : target.offlineOnly
+              ? (on ? '将在内置浏览器空闲退出或关闭后自动写入。' : '将在内置浏览器空闲退出或关闭后自动删除凭证。')
             : target.offlinePreferred
               ? (on ? '独立内置浏览器运行中，关闭该内置浏览器后将自动写入。' : '独立内置浏览器运行中，关闭该内置浏览器后将自动移出。')
               : (on ? '将在该 AI 关闭时自动写入；也可点“立即重启生效”。' : '将在该 AI 关闭时自动删除凭证；也可点“立即重启移出”。');
@@ -746,7 +750,7 @@ class LoginHubCore {
           const pkey = `${s.id}|${targetId}`;
           this.state.setSwitch(s.id, targetId, on);
           this.pending.set(pkey, { siteId: s.id, targetId });
-          this.state.setCellStatus(s.id, targetId, { state: on ? 'pending' : 'pending_off', text: on ? '待生效' : '待移出', detail: '已批量加入队列，将在该 AI 关闭时自动完成' });
+          this.state.setCellStatus(s.id, targetId, { state: on ? 'pending' : 'pending_off', text: on ? '待生效' : '待移出', detail: target.offlineOnly ? '已批量加入队列，将在内置浏览器空闲退出或关闭后自动完成' : '已批量加入队列，将在该 AI 关闭时自动完成' });
         }
         pendingCount = todo.length;
       } else {

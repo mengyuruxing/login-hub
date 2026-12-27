@@ -387,6 +387,87 @@ test("process selection recovers elevated/blank-metadata main process by childre
   assert.deepEqual(onlyMain.map(p => p.ProcessId), [500]);
 });
 
+test("runtime process probe for CEF-based built-in browser ignores always-on main app", async () => {
+  const { selectRuntimeProcesses } = require('../src/server/lib/processCtl');
+  const { Adapter } = require('../src/server/lib/adapter');
+  const target = {
+    exePath: 'C:\\Users\\u\\AppData\\Local\\Programs\\ai.opencode.desktop\\opencode-desktop.exe',
+    rootDir: 'C:\\Users\\u\\AppData\\Local\\co.anomaly.opencode\\browser-profile-x',
+    offlineOnly: true,
+    runtimeProcessNames: ['opencode-browser-engine.exe'],
+  };
+  const desktop = { ProcessId: 100, Name: 'opencode-desktop.exe', ExecutablePath: target.exePath, CommandLine: '"opencode-desktop.exe"' };
+  const engine = { ProcessId: 101, Name: 'opencode-browser-engine.exe', ExecutablePath: 'C:\\x\\opencode-browser-engine.exe', CommandLine: '"opencode-browser-engine.exe" --user-data-dir=...' };
+  assert.equal(selectRuntimeProcesses([desktop], target).length, 0);
+  assert.deepEqual(selectRuntimeProcesses([desktop, engine], target).map(p => p.ProcessId), [101]);
+  const adapter = new Adapter({ dpapi: null, state: null });
+  const closed = await adapter.runtime(target, { procs: [desktop] });
+  assert.equal(closed.mode, 'closed');
+  const running = await adapter.runtime(target, { procs: [desktop, engine] });
+  assert.equal(running.mode, 'running_uncontrolled');
+  assert.equal(running.online, false);
+  await assert.rejects(() => adapter.connectTarget(target), err => err.code === 'OFFLINE_ONLY');
+});
+
+test("runtime refresh awaits in-flight probe and keeps last known status", async () => {
+  const { LoginHubCore } = require('../src/server/core');
+  const processCtl = require('../src/server/lib/processCtl');
+  const core = Object.create(LoginHubCore.prototype);
+  core.runtimeCache = new Map([['t1', { mode: 'running_uncontrolled', label: '运行中（未接入实时控制）', running: true, online: false }]]);
+  core.runtimeCacheAt = Date.now() - 7000;
+  core.runtimeRefreshing = null;
+  core.state = { visibleTargets: () => [{ id: 't1' }] };
+  core.adapter = { runtime: async () => ({ mode: 'closed', label: '', running: false, online: false }) };
+  const original = processCtl.listProcesses;
+  let release;
+  processCtl.listProcesses = () => new Promise(resolve => { release = resolve; });
+  try {
+    // 缓存过期但仍有最近一次成功探测结果时，不应回退为“未知/未运行”
+    assert.equal(core.targetRuntime({ id: 't1' }).mode, 'running_uncontrolled');
+    const first = core.refreshRuntimes(false);
+    let secondDone = false;
+    const second = core.refreshRuntimes(false).then(v => { secondDone = true; return v; });
+    await new Promise(r => setImmediate(r));
+    assert.equal(secondDone, false);
+    release([]);
+    const [, secondResult] = await Promise.all([first, second]);
+    assert.equal(secondDone, true);
+    assert.equal(secondResult.get('t1').mode, 'closed');
+    assert.equal(core.targetRuntime({ id: 't1' }).mode, 'closed');
+  } finally {
+    processCtl.listProcesses = original;
+  }
+});
+
+test("pending queue is restored from persisted cell status after gateway restart", () => {
+  const { LoginHubCore } = require('../src/server/core');
+  const core = Object.create(LoginHubCore.prototype);
+  core.pending = new Map();
+  core.pendingRetryAt = new Map();
+  core.vault = { getInternal: id => (id.startsWith('s') ? { id } : null) };
+  const targets = { t1: { id: 't1', ignored: false }, ti: { id: 'ti', ignored: true } };
+  const cellStatus = {
+    's1|t1': { state: 'pending' },
+    's2|t1': { state: 'ok' },
+    's3|t1': { state: 'pending_off' },
+    's4|ti': { state: 'pending' },
+    'missing|t1': { state: 'pending' },
+  };
+  core.state = {
+    data: {
+      targets,
+      cellStatus,
+      switches: {},
+    },
+    getTarget: id => targets[id],
+    getCellStatus: (sid, tid) => cellStatus[`${sid}|${tid}`],
+    setCellStatus: (sid, tid, val) => { cellStatus[`${sid}|${tid}`] = val; },
+    getApplied: () => null,
+  };
+  core.restorePendingFromState();
+  assert.deepEqual([...core.pending.keys()].sort(), ['s1|t1', 's3|t1']);
+});
+
 test("same brand aliases merge into one site group (bilibili.cn / steam / x-twitter)", () => {
   const { siteInfoForHost, groupCookies } = require('../src/server/lib/siteCatalog');
   assert.equal(siteInfoForHost('bilibili.cn').groupKey, siteInfoForHost('bilibili.com').groupKey);
@@ -1328,4 +1409,3 @@ test("Updater snapshot exposes mirror mode and decodes Chinese failure message f
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
-
