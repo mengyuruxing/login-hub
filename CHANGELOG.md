@@ -8,6 +8,12 @@
 
 - **WorkBuddy / OpenCode 内置浏览器未被识别（PR #2）**：支持扫描 WorkBuddy 非 Roaming 数据目录（仅识别 `agent-browser-preview-webview` 内置浏览器分区，避免把账号级 webview 分区重复列出）与 OpenCode 的独立 CEF 引擎配置（`browser-profile-*` 下 `Default\Network\Cookies`）；OpenCode 运行时改为跟踪 `opencode-browser-engine.exe` 并标记为仅离线直写，主程序常驻不再阻塞空闲后的自动写入；ZCode 的 `zcode-embedded-browser` 分区在产生 Cookies 后按原识别逻辑自动出现。
 
+### 修复（运行时状态与重启恢复，PR #3）
+
+- **运行状态在“运行中未接入 / 未运行”之间跳动**：运行时探测进行中时，并发请求改为等待本次探测完成后复用结果，不再返回旧缓存后被当成过期；已经成功探测过的目标在刷新期间或刷新失败时保留最近一次状态，不再误判为 `unknown`。前端对真正的 `unknown` 显示「检测中」，不再显示「未运行」。
+- **重启网关丢失待生效队列**：启动时从持久化的 `cellStatus` 恢复 `pending` / `pending_off` 项。此前待更新操作只保存在内存 `pending` 队列中，重启网关后虽仍显示「待更新」，但目标关闭时不会自动写入；现在重启后仍会自动完成。
+- **插件 E2E 测试误连真实网关**：测试在 Service Worker 启动自动配对尚未落盘前就覆盖 `bridgeUrl`，延迟的启动保存可能把地址改回默认 `18765`，使本机真实网关收到测试 Cookie；现在先等待启动自动配对完成后再切到隔离测试端口，避免污染真实保险库。
+
 ## [1.1.7] - 2026-12-26
 
 ### 修复：v1.1.6 真实公网 E2E 发现的 `update-status.txt` 格式 bug
