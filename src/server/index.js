@@ -439,7 +439,13 @@ async function main() {
     }
   });
 
-  const preferredPort = Number(process.env.LOGIN_HUB_PORT || core.state.data.settings.bridgePort || 18765);
+  // 端口非法（0、负数、超范围、非数字）时回退到默认值：否则 listen() 会抛
+  // ERR_SOCKET_BAD_PORT，网关直接启动失败，而用户只能去改 state.json 才能恢复。
+  const DEFAULT_BRIDGE_PORT = 18765;
+  const requestedPort = Number(process.env.LOGIN_HUB_PORT || core.state.data.settings.bridgePort || DEFAULT_BRIDGE_PORT);
+  const preferredPort = Number.isInteger(requestedPort) && requestedPort >= 1 && requestedPort <= 65535
+    ? requestedPort
+    : DEFAULT_BRIDGE_PORT;
   const onListening = () => {
     const port = server.address().port;
     if (port !== core.state.data.settings.bridgePort && !process.env.LOGIN_HUB_PORT) {

@@ -150,6 +150,29 @@ test("stateStore defaults to fixed-only and migrates legacy non-explicit any-ext
   }
 });
 
+test("updateSettings keeps bridgePort inside 1-65535 and ignores invalid values", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { StateStore } = require("../src/server/lib/stateStore");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lh-port-unit-"));
+  try {
+    const s = new StateStore(tmp).load();
+    assert.equal(s.data.settings.bridgePort, 18765);
+    for (const bad of [0, -1, 70000, "abc", " ", null]) {
+      s.updateSettings({ bridgePort: bad });
+      assert.equal(s.data.settings.bridgePort, 18765, `invalid port ${String(bad)} must not overwrite the current value`);
+    }
+    s.updateSettings({ bridgePort: 23456 });
+    assert.equal(s.data.settings.bridgePort, 23456);
+    await s.saveConfig();
+    const reloaded = new StateStore(tmp).load();
+    assert.equal(reloaded.data.settings.bridgePort, 23456);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("extension background defaults to whitelist and never auto-pushes cookies before consent", async () => {
   const fs = require("node:fs");
   const path = require("node:path");

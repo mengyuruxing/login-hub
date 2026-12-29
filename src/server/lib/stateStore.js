@@ -66,7 +66,10 @@ class StateStore {
   async saveConfig() {
     const snapshot = JSON.parse(JSON.stringify(this.data));
     this.saveChain = this.saveChain.then(() => {
-      try { writeJsonAtomic(this.file, snapshot); } catch {}
+      try { writeJsonAtomic(this.file, snapshot); } catch (err) {
+        // 磁盘满 / 目录只读等写入失败不能静默：否则界面上开关看起来已保存，重启后全部丢失。
+        console.error('[login-hub] state.json 写入失败：', err && err.message ? err.message : String(err));
+      }
     });
     return this.saveChain;
   }
@@ -145,7 +148,12 @@ class StateStore {
     }
     if (partial.autoScanMinutes !== undefined) s.autoScanMinutes = Math.max(0, Number(partial.autoScanMinutes) || 0);
     if (partial.autoApplyWhenClosed !== undefined) s.autoApplyWhenClosed = Boolean(partial.autoApplyWhenClosed);
-    if (partial.bridgePort !== undefined) s.bridgePort = Number(partial.bridgePort) || s.bridgePort;
+    if (partial.bridgePort !== undefined) {
+      // 端口必须落在 1–65535 的整数区间：非法值（0/负数/超范围/非数字）保持原值，
+      // 否则下次启动 listen() 会直接抛异常，网关无法启动且用户无从排查。
+      const port = Number(partial.bridgePort);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) s.bridgePort = port;
+    }
     if (partial.autoPairPolicy !== undefined && ['any-extension', 'fixed-only', 'allowlist'].includes(partial.autoPairPolicy)) {
       s.autoPairPolicy = partial.autoPairPolicy;
       s.autoPairPolicyExplicit = true;
